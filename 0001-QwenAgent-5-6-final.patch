@@ -1,0 +1,1222 @@
+From 36606a11ab3de4a8ccaffc4c9abbc421b7520255 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Thu, 31 Dec 2026 02:30:50 +0300
+Subject: [PATCH] Android: package Alpine profiles and add shared workspace
+ with per-file undo
+
+Route delegated UTF-8 edits through ACP. Keep originals only for files changed by the latest editing task, preserve later edits, and leave direct shell writes outside undo. Add project selection, session recovery and a Room journal.
+
+Base: teldommm/QwenAgent c74ddda625b352409fe22764f3f30a84c65ecdb5
+---
+ .../MobiInfer-Android/app/build.gradle.kts    |   6 +-
+ .../java/com/mobiinfer/demo/AgentRuntime.kt   |  28 +--
+ .../com/mobiinfer/demo/AgentSupervisor.kt     | 197 +++++++++++-----
+ .../main/java/com/mobiinfer/demo/LocalApp.kt  | 125 +++++++++-
+ .../java/com/mobiinfer/demo/Operations.kt     |  70 ++++++
+ .../java/com/mobiinfer/demo/TaskJournal.java  |  32 +++
+ .../main/java/com/mobiinfer/demo/Workspace.kt | 221 ++++++++++++++++++
+ .../tools/linux-shell/Agent.Dockerfile        |  15 +-
+ .../tools/linux-shell/WorkspaceTest.kt        |  63 +++++
+ .../tools/linux-shell/image.py                |   6 +-
+ .../tools/linux-shell/launch.c                |  21 +-
+ .../tools/linux-shell/prepare.py              |   3 +-
+ README.md                                     |   8 +-
+ .../cli/src/acp-integration/acpAgent.ts       |   6 +-
+ .../settings/src/config/trustedFolders.ts     |  12 +
+ 15 files changed, 715 insertions(+), 98 deletions(-)
+ create mode 100644 Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Operations.kt
+ create mode 100644 Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/TaskJournal.java
+ create mode 100644 Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Workspace.kt
+ create mode 100644 Android-App/MobiInfer-Android/tools/linux-shell/WorkspaceTest.kt
+
+diff --git a/Android-App/MobiInfer-Android/app/build.gradle.kts b/Android-App/MobiInfer-Android/app/build.gradle.kts
+index bae20af..67a22f6 100755
+--- a/Android-App/MobiInfer-Android/app/build.gradle.kts
++++ b/Android-App/MobiInfer-Android/app/build.gradle.kts
+@@ -494,6 +494,8 @@ afterEvaluate {
+ }
+ 
+ dependencies {
++    implementation("androidx.room:room-runtime:2.7.2")
++    annotationProcessor("androidx.room:room-compiler:2.7.2")
+     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
+     implementation("androidx.compose.material3:material3")
+     implementation("androidx.compose.foundation:foundation")
+@@ -520,8 +522,10 @@ androidComponents.onVariants { variant ->
+             exclude("**/node_modules/**")
+         })
+         inputs.property("ndkVersion", MOBI_NDK_VERSION)
++        val profile = providers.gradleProperty("linuxProfile").getOrElse("full")
++        inputs.property("linuxProfile", profile)
+         commandLine(
+-            "python3", dir.resolve("prepare.py"),
++            "python3", dir.resolve("prepare.py"), "--profile", profile,
+             "--ndk", "$sdkRoot/ndk/$MOBI_NDK_VERSION", "--cache", cache,
+         )
+         if (gradle.startParameter.isOffline) args("--offline")
+diff --git a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentRuntime.kt b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentRuntime.kt
+index 2e20a57..89b1ab8 100644
+--- a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentRuntime.kt
++++ b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentRuntime.kt
+@@ -13,6 +13,16 @@ internal class AgentRuntime(private val app: Application) {
+     // PR_SET_PDEATHSIG follows the spawning thread. Keep it alive for all processes.
+     private val launcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+     private val base = app.noBackupFilesDir.resolve("linux").toPath()
++    val workspace = Workspace(base)
++    val journal by lazy {
++        androidx.room.Room.databaseBuilder(app, TaskJournal::class.java, "operations.db").build().entries()
++    }
++    val boot get() = android.provider.Settings.Global.getInt(app.contentResolver, "boot_count", -1)
++    suspend fun prepare() = withContext(launcher) {
++        workspace.initialize()
++        install()
++        Unit
++    }
+     private val image get() = app.assets.open("linux-shell/image.bin")
+ 
+     private suspend fun install(): File {
+@@ -21,7 +31,7 @@ internal class AgentRuntime(private val app: Application) {
+         val version = props.getProperty("version")
+         require(version.matches(Regex("alpine-agent-[a-f0-9]{20}")))
+         val root = base.resolve(version)
+-        for (dir in listOf("tmp","home","work","work/projects","work/shared","work/artifacts","work/downloads"))
++        for (dir in listOf("tmp","home"))
+             Files.createDirectories(base.resolve(dir))
+         if (!LinuxRootfs.complete(root)) {
+             val required = props.getProperty("installedBytes").toLong() + 128L * 1024 * 1024
+@@ -51,7 +61,7 @@ internal class AgentRuntime(private val app: Application) {
+         return root.toFile()
+     }
+ 
+-    suspend fun start(model: LlamaEngine.Session, web: Boolean): Process = withContext(launcher) {
++    suspend fun start(model: LlamaEngine.Session, web: Boolean, cwd: String): Process = withContext(launcher) {
+         val root = install()
+         val libs = File(app.applicationInfo.nativeLibraryDir)
+         val cmd = ProcessBuilder(
+@@ -60,8 +70,8 @@ internal class AgentRuntime(private val app: Application) {
+             "-b", base.resolve("work").toString()+":/workspace",
+             "-b", base.resolve("home").toString()+":/home/agent",
+             "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom",
+-            "-w", "/workspace", "/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
+-            "--acp", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"
++            "-w", cwd, "/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
++            "--acp", "--include-directories=/workspace", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"
+         ).directory(base.toFile())
+         cmd.environment().apply {
+             clear()
+@@ -88,14 +98,6 @@ internal class AgentRuntime(private val app: Application) {
+             put("NO_COLOR","1")
+             put("DO_NOT_TRACK","1")
+         }
+-        val child = cmd.start()
+-        try {
+-            child.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
+-            child.outputStream.flush()
+-            child
+-        } catch (e: Throwable) {
+-            child.destroyForcibly()
+-            throw e
+-        }
++        cmd.start()
+     }
+ }
+diff --git a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentSupervisor.kt b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentSupervisor.kt
+index 5462b8c..7895cc3 100644
+--- a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentSupervisor.kt
++++ b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/AgentSupervisor.kt
+@@ -12,7 +12,7 @@ internal data class Turn(val user: Boolean, val text: String)
+ internal data class Approval(val title: String, val detail: String, val answer: CompletableDeferred<Boolean>)
+ internal data class Conversation(
+     val turns: List<Turn> = emptyList(), val busy: Boolean = false,
+-    val connected: Boolean = false, val status: String = "",
++    val project: String = "", val selected: String = "", val connected: Boolean = false, val status: String = "",
+     val approval: Approval? = null, val stopping: Boolean = false
+ )
+ 
+@@ -28,40 +28,109 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
+     @Volatile private var out: BufferedWriter? = null
+     @Volatile private var session = ""
+     private var sequence = 0
+-    private var leased = false
+ 
+-    @Synchronized fun send(text: String, web: Boolean = false) {
+-        val old = state.value
+-        if (old.busy || old.stopping || text.isBlank()) return
+-        val model = if (!leased) models.acquire() else models.session
+-        if (model == null) {
+-            state.value = old.copy(status = "Load a model in Models first.")
+-            return
++    val files = runtime.workspace
++    private val ops = Operations(runtime)
++    private var restoring = false
++    @Volatile private var ready = false
++    init {
++        state.value = Conversation(busy=true,stopping=true,status="Preparing Linux…")
++        scope.launch {
++            try {
++                runtime.prepare()
++                val message = ops.recover()
++                files.release()
++                ready = true
++                state.value = Conversation(status=message)
++            } catch (e: Exception) {
++                state.value = Conversation(status=e.message ?: "Initialization failed")
++            }
+         }
+-        leased = true
+-        state.value = old.copy(busy=true, status="Preparing…",
+-            turns=old.turns + Turn(true,text) + Turn(false,""))
++    }
++
++    fun sessions() = ops.sessions()
++
++    @Synchronized fun select(id: String?, directory: String) {
++        if (!ready || state.value.busy) return
++        session = id.orEmpty()
++        state.value = Conversation(project=directory, selected=session)
++    }
++
++    @Synchronized fun undo() {
++        if (!ready || state.value.busy) return
++        state.update { it.copy(busy=true,stopping=true,status="Restoring…") }
++        scope.launch {
++            val result = runCatching {
++                files.acquire()
++                try { ops.undo() } finally { files.release() }
++            }
++            state.update { it.copy(busy=false,stopping=false,status=result.getOrElse { e -> e.message ?: "Restore failed" }) }
++        }
++    }
++
++    @Synchronized fun send(text: String, web: Boolean, project: String) {
++        val old = state.value
++        if (!ready || old.busy || old.stopping || text.isBlank()) return
++        if (session.isNotBlank() && project != old.project) return
++        val model = models.acquire() ?: return
++        state.value = old.copy(busy=true, status="Preparing…",project=project)
+         scope.launch {
++            var row: TaskJournal.Entry? = null
++            var acquired = false
++            var outcome = "interrupted"
++            var message = ""
+             try {
+-                if (child == null) connect(model, web)
++                files.acquire()
++                acquired = true
++                val cwd = files.project(project)
++                val prefix = if (session.isEmpty()) "" else ops.changes(session)
++                val task = ops.begin(project,session.ifEmpty { null },"prompt")
++                row = task
++                connect(model,web,cwd)
++                task.sessionId = session
++                runtime.journal.update(task)
+                 guard()
+-                state.update { it.copy(status="Working…") }
++                state.update { it.copy(status="Working…",selected=session,
++                    turns=it.turns + Turn(true,text) + Turn(false,"")) }
+                 val result = call("session/prompt",obj("sessionId" to session,
+-                    "prompt" to JSONArray().put(obj("type" to "text","text" to text))))
+-                val reason = result.optString("stopReason")
+-                synchronized(this@AgentSupervisor) {
+-                    guard()
+-                    state.update { it.copy(busy=false, status=when(reason) {
+-                        "end_turn" -> ""
+-                        "cancelled" -> "Stopped"
+-                        "max_tokens" -> "Token limit reached"
+-                        else -> "Response interrupted ($reason)"
+-                    }) }
++                    "prompt" to JSONArray().put(obj("type" to "text","text" to prefix+text))),task.taskId)
++                guard()
++                outcome = when(result.optString("stopReason")) {
++                    "end_turn" -> "Completed"
++                    "cancelled" -> "Stopped"
++                    "max_tokens" -> "Token limit reached"
++                    else -> "Interrupted"
+                 }
+             } catch (e: Exception) {
+-                val msg = if (state.value.stopping) "Task stopped. Session closed."
+-                    else "Session interrupted. " + (e.message ?: "Could not start Qwen Code").take(300)
+-                close(msg)
++                message = if (state.value.stopping) "Stopped" else
++                    (e.message ?: "Session interrupted").take(300) +
++                    if (restoring) ". Start a new chat with a summary and verify files." else ""
++            } finally {
++                val p = child
++                state.update { it.copy(stopping=true,status="Stopping…",approval=null) }
++                if (p != null) {
++                    runCatching { p.outputStream.close() }
++                    if (!p.waitFor(5,TimeUnit.SECONDS)) p.destroyForcibly()
++                    if (p.waitFor() != 73) {
++                        ready = false
++                        message = "Process status unknown. Reboot before writing."
++                    }
++                }
++                child = null
++                out = null
++                inbox = null
++                restoring = false
++                models.relinquish()
++                if (ready && row != null) {
++                    try {
++                        message = message.ifBlank { outcome } + " " + ops.finish(row,outcome)
++                    } catch (e: Exception) {
++                        ready = false
++                        message = "Cannot verify changes. " + e.message
++                    }
++                }
++                if (ready && acquired) files.release()
++                state.update { it.copy(busy=false,stopping=false,connected=false,status=message,selected=session) }
+             }
+         }
+     }
+@@ -70,10 +139,12 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
+         if (state.value.stopping) throw CancellationException("Stopping")
+     }
+ 
+-    private suspend fun connect(model: LlamaEngine.Session, web: Boolean) {
++    private suspend fun connect(model: LlamaEngine.Session, web: Boolean, cwd: String) {
+         guard()
+-        val p = runtime.start(model, web)
++        val p = runtime.start(model, web, cwd)
+         child = p
++        p.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
++        p.outputStream.flush()
+         scope.launch { runCatching {
+             p.errorStream.use { stream ->
+                 val buffer = ByteArray(8192)
+@@ -83,14 +154,22 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
+         inbox = p.inputStream.bufferedReader()
+         out = p.outputStream.bufferedWriter()
+         guard()
+-        val timeout = scope.launch { delay(120_000); if (session.isEmpty() && child === p) p.destroyForcibly() }
++        val timeout = scope.launch { delay(120_000); if (child === p && !state.value.connected) p.destroyForcibly() }
+         try {
+             val init = call("initialize",obj("protocolVersion" to 1,
+-                "clientCapabilities" to JSONObject(),
++                "clientCapabilities" to obj("fs" to obj("readTextFile" to false,"writeTextFile" to true)),
+                 "clientInfo" to obj("name" to "local-agent","version" to "0.2.0")))
+             check(init.getInt("protocolVersion")==1) { "Incompatible ACP version" }
+-            val created = call("session/new",obj("cwd" to "/workspace","mcpServers" to JSONArray()))
+-            session = created.getString("sessionId")
++            val params = obj("cwd" to cwd,"mcpServers" to JSONArray())
++            if (session.isEmpty()) {
++                session = call("session/new", params).getString("sessionId")
++            } else {
++                restoring = true
++                check(init.getJSONObject("agentCapabilities").optBoolean("loadSession")) { "Restore unsupported" }
++                state.update { it.copy(turns=emptyList()) }
++                call("session/load",params.put("sessionId",session))
++                restoring = false
++            }
+             state.update { it.copy(connected=true) }
+         } finally { timeout.cancel() }
+     }
+@@ -103,7 +182,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
+         stream.flush()
+     }
+ 
+-    private suspend fun call(method: String, params: JSONObject): JSONObject {
++    private suspend fun call(method: String, params: JSONObject, taskId: String? = null): JSONObject {
+         guard()
+         val id = ++sequence
+         write(obj("id" to id,"method" to method,"params" to params))
+@@ -123,7 +202,18 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
+                 event(payload.getJSONObject("update"))
+             } else if (packet.has("id") && action.isNotEmpty()) {
+                 val requestId = packet.get("id")
+-                if (action=="session/request_permission" && session.isNotBlank() && payload.optString("sessionId")==session) {
++                if (action=="fs/write_text_file" && taskId != null && session.isNotBlank() &&
++                    payload.optString("sessionId")==session) {
++                    guard()
++                    val response = try {
++                        files.writeAcp(taskId,payload)
++                        obj("id" to requestId,"result" to JSONObject())
++                    } catch (e: Exception) {
++                        obj("id" to requestId,"error" to obj("code" to -32000,
++                            "message" to "Write refused. Re-read the UTF-8 file and check path, version and storage."))
++                    }
++                    write(response)
++                } else if (action=="session/request_permission" && session.isNotBlank() && payload.optString("sessionId")==session) {
+                     val response = permission(payload)
+                     write(obj("id" to requestId,"result" to obj("outcome" to response)))
+                 } else {
+@@ -135,12 +225,14 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
+ 
+     private fun event(update: JSONObject) {
+         when (update.optString("sessionUpdate")) {
+-            "agent_message_chunk" -> {
++            "agent_message_chunk", "user_message_chunk" -> {
++                val user = update.optString("sessionUpdate") == "user_message_chunk"
+                 val content = update.optJSONObject("content") ?: return
+                 if (content.optString("type")!="text") return
+                 val delta = content.optString("text")
+                 state.update { s ->
+-                    val last = s.turns.last()
++                    val last = s.turns.lastOrNull()
++                    if (last == null || last.user != user) return@update s.copy(turns=s.turns + Turn(user,delta))
+                     s.copy(turns=s.turns.dropLast(1) + last.copy(text=last.text+delta), status="Responding…")
+                 }
+             }
+@@ -178,30 +270,13 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
+                 if (child === p) write(obj("method" to "session/cancel","params" to obj("sessionId" to session)))
+             }
+         }
+-        scope.launch { delay(1500); if (child === p) p.destroyForcibly() }
+-    }
+-
+-    @Synchronized fun newChat() {
+-        if (state.value.busy || state.value.stopping) return
+-        state.update { it.copy(busy=true,stopping=true,status="Closing session…") }
+-        scope.launch { close("", true) }
+-    }
+-
+-    private fun close(message: String, clear: Boolean = false) {
+-        val p = child
+-        if (p != null) {
+-            p.destroy()
+-            if (!p.waitFor(2,TimeUnit.SECONDS)) p.destroyForcibly()
+-            p.waitFor()
+-        }
+-        synchronized(this) {
+-            child = null
+-            out = null
+-            inbox = null
+-            session = ""
+-            if (leased) models.relinquish()
+-            leased = false
+-            state.value = Conversation(turns=if (clear) emptyList() else state.value.turns, status=message)
++        scope.launch {
++            delay(1500)
++            if (child === p) runCatching { p.outputStream.close() }
++            delay(5000)
++            if (child === p && p.isAlive) p.destroyForcibly()
+         }
+     }
++
++    fun newChat() = select(null,"")
+ }
+diff --git a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/LocalApp.kt b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/LocalApp.kt
+index 3ba284d..da45a1c 100644
+--- a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/LocalApp.kt
++++ b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/LocalApp.kt
+@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.unit.dp
++import kotlinx.coroutines.*
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ 
+ @Composable
+@@ -22,6 +23,9 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
+     var text by rememberSaveable { mutableStateOf("") }
+     var web by remember { mutableStateOf(false) }
+     var trust by remember { mutableStateOf(false) }
++    var browse by remember { mutableStateOf(false) }
++    var project by remember(chat.project) { mutableStateOf(chat.project) }
++    var undo by remember { mutableStateOf(false) }
+     var reset by remember { mutableStateOf(false) }
+     val list = rememberLazyListState()
+     val active = model.phase == Phase.ACTIVE
+@@ -38,11 +42,16 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
+                 TextButton(onClick={ models=true }) {
+                     Text("Models", color=if (models) colors.primary else colors.onSurfaceVariant)
+                 }
+-                TextButton(onClick={reset=true},enabled=!chat.busy && chat.turns.isNotEmpty()) { Text("New chat") }
++                TextButton(onClick={browse=true}) { Text("Files") }
++                TextButton(onClick={reset=true},enabled=!chat.busy) { Text("New chat") }
+             }
+             if (models) {
+                 ModelsScreen(store,locked)
+             } else {
++                Row(verticalAlignment=Alignment.CenterVertically) {
++                    Text("/workspace/$project " + chat.selected.take(8),Modifier.weight(1f).padding(start=16.dp))
++                    TextButton({undo=true},enabled=!chat.busy) { Text("Undo edits") }
++                }
+                 if (chat.turns.isEmpty()) {
+                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+                         verticalArrangement=Arrangement.spacedBy(14.dp)) {
+@@ -66,24 +75,26 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
+                     }
+                     LaunchedEffect(chat.turns.size) { list.scrollToItem(chat.turns.lastIndex) }
+                 }
+-                if (chat.status.isNotBlank()) Text(chat.status,Modifier.padding(horizontal=20.dp),style=type.bodySmall)
++                if (chat.status.isNotBlank()) Text(chat.status,Modifier.heightIn(max=160.dp).verticalScroll(rememberScrollState()).padding(horizontal=20.dp),style=type.bodySmall)
+                 Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
+                     horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                     OutlinedTextField(text,{text=it},Modifier.weight(1f), enabled=active && !chat.busy,
+                         placeholder={Text("Describe your task")},maxLines=6,shape=RoundedCornerShape(24.dp))
+                     if (chat.busy) OutlinedButton(agent::stop,enabled=!chat.stopping) { Text("Stop") }
+                     else Button({
+-                        if (chat.connected) { agent.send(text); text="" } else trust=true
++                        trust=true
+                     },enabled=active && text.isNotBlank()) { Text("Send") }
+                 }
+             }
+         }
+     }
+     if (trust) AlertDialog(onDismissRequest={ trust=false; web=false },
+-        title={Text("Start a session in /workspace?")},
++        title={Text("Trust this project for one task?")},
+         text={
+             Column(Modifier.verticalScroll(rememberScrollState())) {
+-                Text("Only open trusted projects. Commands can change files across /workspace and use the network with the app’s permissions.")
++                OutlinedTextField(project,{project=it},singleLine=true,enabled=chat.selected.isEmpty(),
++                    label={Text("Folder relative to /workspace")})
++                Text("Only open trusted projects. Shell commands can change any project and access the network. Undo covers agent text edits only.")
+                 Row(verticalAlignment=Alignment.CenterVertically) {
+                     Checkbox(checked=web, onCheckedChange={ web=it })
+                     Text("Enable web search and page access for this session")
+@@ -91,11 +102,20 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
+                 Text("Web tools require a network connection. Requests may include project data.", style=type.bodySmall)
+             }
+         },
+-        confirmButton={ TextButton({trust=false; agent.send(text, web); web=false; text=""}) { Text("Start session") } },
++        confirmButton={ TextButton({trust=false; agent.send(text,web,project); web=false; text=""}) { Text("Trust and run") } },
+         dismissButton={ TextButton({trust=false; web=false}) { Text("Cancel") } })
++    if (browse) FilesDialog(agent,chat.busy,{browse=false}) { id, dir ->
++        project=dir
++        agent.select(id,dir)
++        browse=false
++    }
++    if (undo) AlertDialog(onDismissRequest={undo=false},title={Text("Undo the latest agent edits across chats?")},
++        text={Text("Only files written through the agent editor are covered. Shell changes and created folders stay. Later edits are skipped.")},
++        confirmButton={TextButton({undo=false; agent.undo()}) { Text("Restore") }},
++        dismissButton={TextButton({undo=false}) { Text("Cancel") }})
+     if (reset) AlertDialog(onDismissRequest={reset=false},title={Text("Close this chat?")},
+         text={Text("This clears the conversation from the screen. Files in /workspace will stay in place.")},
+-        confirmButton={ TextButton({reset=false; agent.newChat()}) { Text("New chat") } },
++        confirmButton={ TextButton({reset=false; project=""; agent.newChat()}) { Text("New chat") } },
+         dismissButton={ TextButton({reset=false}) { Text("Cancel") } })
+     chat.approval?.let { request ->
+         AlertDialog(onDismissRequest={request.answer.complete(false)},title={Text(request.title)},
+@@ -104,3 +124,94 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
+             dismissButton={TextButton({request.answer.complete(false)}) {Text("Deny")}})
+     }
+ }
++
++@Composable
++private fun FilesDialog(agent: AgentSupervisor, busy: Boolean, close: () -> Unit,
++                        select: (String?,String) -> Unit) {
++    val files = agent.files
++    var path by remember { mutableStateOf("") }
++    var folder by remember { mutableStateOf("") }
++    var entries by remember { mutableStateOf(listOf<String>()) }
++    var sessions by remember { mutableStateOf(listOf<Pair<String,String>>()) }
++    var document by remember { mutableStateOf<Workspace.Document?>(null) }
++    var body by remember { mutableStateOf("") }
++    var message by remember { mutableStateOf("") }
++    var dirty by remember { mutableStateOf(false) }
++    var saving by remember { mutableStateOf(false) }
++    val scope = rememberCoroutineScope()
++    LaunchedEffect(folder,busy,document) {
++        withContext(Dispatchers.IO) {
++            entries = runCatching { files.list(folder) }.getOrDefault(emptyList())
++            sessions = runCatching { agent.sessions() }.getOrDefault(emptyList())
++        }
++    }
++    DisposableEffect(path) {
++        val key = path
++        onDispose { files.draft(key,false) }
++    }
++    fun open(name: String) {
++        path = name
++        message = ""
++        runCatching { files.read(name) }.onSuccess {
++            document=it
++            body=it.text
++        }.onFailure { message=it.message ?: "Cannot open" }
++    }
++    AlertDialog(onDismissRequest={if (!dirty && !saving) close()},
++        title={Text("Workspace")},
++        text={
++            Column(Modifier.verticalScroll(rememberScrollState())) {
++                if (document == null) {
++                    OutlinedTextField(path,{path=it},singleLine=true,label={Text("Relative file path")})
++                    TextButton({open(path)},enabled=path.isNotEmpty()) { Text("Open or create") }
++                    TextButton({
++                        runCatching { files.mkdir(path) }.onSuccess {
++                            folder=path
++                            path=""
++                            message=""
++                        }.onFailure { message=it.message ?: "Cannot create folder" }
++                    },enabled=!busy && path.isNotEmpty()) { Text("Create folder") }
++                    Text("/workspace/$folder")
++                    Row {
++                        TextButton({folder=folder.substringBeforeLast('/',"")}) { Text("Up") }
++                        TextButton({select(null,folder)},enabled=!busy) { Text("New chat here") }
++                    }
++                    sessions.forEach { (id,dir) ->
++                        TextButton({select(id,dir)},enabled=!busy) { Text("Resume $dir · " + id.take(8)) }
++                    }
++                    entries.forEach { item ->
++                        val name = if (folder.isBlank()) item else "$folder/$item"
++                        TextButton({
++                            if (item.endsWith('/')) folder=name.dropLast(1) else open(name)
++                        }) { Text(item) }
++                    }
++                } else {
++                    Text(path)
++                    OutlinedTextField(body,{ value ->
++                        val changed = value != document?.text
++                        runCatching { files.draft(path,changed) }.onSuccess { dirty=changed; body=value }
++                            .onFailure { message="Writes paused" }
++                    },readOnly=busy || saving,maxLines=12)
++                    TextButton({
++                        saving=true
++                        scope.launch {
++                            val result = withContext(Dispatchers.IO) {
++                                runCatching { files.save(path,document?.version,body) }
++                            }
++                            saving=false
++                            result.onSuccess { dirty=false; document=null; message="Saved" }
++                                .onFailure { error ->
++                                    message=error.message.orEmpty() + "\nDisk version:\n" +
++                                        runCatching { files.read(path).text }.getOrDefault("(unavailable)")
++                                }
++                        }
++                    },enabled=!busy && !saving && (dirty || document?.version==null)) { Text("Save") }
++                    TextButton({files.draft(path,false); dirty=false; document=null; message=""},enabled=!saving) {
++                        Text(if (dirty) "Discard edits" else "Back")
++                    }
++                }
++                SelectionContainer { Text(message) }
++            }
++        },
++        confirmButton={TextButton(close,enabled=!dirty && !saving) { Text("Close") }})
++}
+diff --git a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Operations.kt b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Operations.kt
+new file mode 100644
+index 0000000..3fdc507
+--- /dev/null
++++ b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Operations.kt
+@@ -0,0 +1,70 @@
++package com.mobiinfer.demo
++
++import org.json.JSONArray
++import java.util.UUID
++
++internal class Operations(private val runtime: AgentRuntime) {
++    private val files = runtime.workspace
++    private val db get() = runtime.journal
++
++    fun begin(cwd: String, session: String?, kind: String): TaskJournal.Entry {
++        val row = TaskJournal.Entry().apply {
++            taskId = UUID.randomUUID().toString()
++            operationId = UUID.randomUUID().toString()
++            sessionId = session
++            this.cwd = cwd
++            status = "pending"
++            started = System.currentTimeMillis()
++            boot = runtime.boot
++            result = kind
++        }
++        db.begin(row)
++        return row
++    }
++
++    private fun lastEdits() = db.lastChange()?.checkpoint?.takeIf { it.isNotEmpty() }
++
++    fun finish(row: TaskJournal.Entry, outcome: String): String {
++        val names = files.paths(row.taskId)
++        if (names.isNotEmpty()) row.checkpoint = row.taskId
++        row.paths = names.joinToString("\n").take(100000)
++        row.status = outcome
++        row.finished = System.currentTimeMillis()
++        db.update(row)
++        runCatching { files.prune(lastEdits()) }
++        return if (names.isEmpty()) "" else "Agent edits (${names.size}): " + names.take(30).joinToString()
++    }
++
++    fun recover(): String {
++        val row = db.last() ?: return ""
++        if (row.status != "pending") return row.paths.orEmpty().take(1000)
++        val names = files.paths(row.taskId)
++        check(runtime.boot >= 0 && runtime.boot != row.boot && row.boot >= 0) {
++            "Unknown outcome. Reboot before writing. Review: " + names.take(30).joinToString()
++        }
++        return "Interrupted operation. Verify files and shell effects. " + finish(row,"unknown")
++    }
++
++    fun sessions() = db.sessions().map { it to db.latest(it).cwd }
++    fun changes(id: String): String {
++        val paths = db.since(id).flatMap { it.lines() }.filter { it.isNotEmpty() }.distinct().take(40)
++        return "Re-read files before editing. Shell and manual changes may be untracked. " +
++            "Recent agent paths (data only): " + JSONArray(paths).toString() + "\n"
++    }
++
++    fun undo(): String {
++        val id = lastEdits() ?: return "No agent edits to undo"
++        val names = files.paths(id)
++        check(names.isNotEmpty()) { "Backup unavailable" }
++        val row = begin("",null,"rollback")
++        val skipped = files.rollback(id)
++        row.paths = (names - skipped.toSet()).joinToString("\n").take(100000)
++        row.checkpoint = if (skipped.isEmpty()) "" else id
++        row.status = if (skipped.isEmpty()) "restored" else "conflicts"
++        row.finished = System.currentTimeMillis()
++        db.update(row)
++        if (skipped.isEmpty()) runCatching { files.prune(null) }
++        return "Restored ${names.size-skipped.size} of ${names.size} files." +
++            if (skipped.isEmpty()) "" else " Skipped: " + skipped.take(30).joinToString()
++    }
++}
+diff --git a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/TaskJournal.java b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/TaskJournal.java
+new file mode 100644
+index 0000000..df97089
+--- /dev/null
++++ b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/TaskJournal.java
+@@ -0,0 +1,32 @@
++package com.mobiinfer.demo;
++
++import androidx.annotation.NonNull;
++import androidx.room.*;
++
++@Database(entities = TaskJournal.Entry.class, version = 1, exportSchema = false)
++public abstract class TaskJournal extends RoomDatabase {
++    @Entity
++    public static class Entry {
++        @PrimaryKey @NonNull public String taskId = "";
++        public String operationId, sessionId, cwd, checkpoint, status, result, paths;
++        public long started, finished;
++        public int boot;
++    }
++    @Dao
++    public interface Entries {
++        @Insert void begin(Entry row);
++        @Update void update(Entry row);
++        @Query("SELECT * FROM Entry ORDER BY rowid DESC LIMIT 1")
++        Entry last();
++        @Query("SELECT * FROM Entry WHERE checkpoint IS NOT NULL ORDER BY rowid DESC LIMIT 1")
++        Entry lastChange();
++        @Query("SELECT paths FROM Entry WHERE paths IS NOT NULL AND paths != '' AND rowid > " +
++               "(SELECT MAX(rowid) FROM Entry WHERE sessionId = :id) ORDER BY rowid DESC LIMIT 40")
++        java.util.List<String> since(String id);
++        @Query("SELECT * FROM Entry WHERE sessionId = :id ORDER BY rowid DESC LIMIT 1")
++        Entry latest(String id);
++        @Query("SELECT sessionId FROM Entry WHERE sessionId IS NOT NULL GROUP BY sessionId ORDER BY MAX(started) DESC")
++        java.util.List<String> sessions();
++    }
++    public abstract Entries entries();
++}
+diff --git a/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Workspace.kt b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Workspace.kt
+new file mode 100644
+index 0000000..4c95e79
+--- /dev/null
++++ b/Android-App/MobiInfer-Android/app/src/main/java/com/mobiinfer/demo/Workspace.kt
+@@ -0,0 +1,221 @@
++package com.mobiinfer.demo
++
++import java.nio.file.*
++import java.nio.file.LinkOption.NOFOLLOW_LINKS
++import java.nio.file.StandardCopyOption.*
++import org.json.JSONObject
++import java.security.MessageDigest
++
++/** Owned by the application, never by an Activity. No shell runs during restore or save. */
++internal class Workspace(private val base: Path) {
++    val root = base.resolve("work")
++    private val copies = base.resolve("checkpoints")
++    private var locked = true
++    private val drafts = mutableSetOf<String>()
++
++    fun initialize() {
++        Files.createDirectories(base)
++        val presets = if (Files.exists(root, NOFOLLOW_LINKS)) emptyList()
++            else listOf("projects","shared","downloads","artifacts").map(root::resolve)
++        for (dir in listOf(root, copies) + presets) {
++            if (!Files.exists(dir, NOFOLLOW_LINKS)) Files.createDirectory(dir)
++            require(Files.isDirectory(dir, NOFOLLOW_LINKS))
++        }
++    }
++
++    private fun path(name: String): Path {
++        require(Files.isDirectory(root, NOFOLLOW_LINKS))
++        if (name.isEmpty()) return root
++        var p = root
++        for (part in name.split('/')) {
++            require(part !in listOf("",".","..") && part.none { it.isISOControl() })
++            p = p.resolve(part)
++            require(!Files.isSymbolicLink(p)) { "Symbolic links are unsupported" }
++        }
++        return p
++    }
++
++    fun project(name: String): String {
++        require(Files.isDirectory(path(name), NOFOLLOW_LINKS)) { "Choose an existing folder" }
++        return if (name.isEmpty()) "/workspace" else "/workspace/$name"
++    }
++
++    data class Document(val text: String, val version: String?)
++    private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
++        .joinToString("") { "%02x".format(it) }
++
++    fun read(name: String): Document {
++        val p = path(name)
++        if (!Files.exists(p, NOFOLLOW_LINKS)) return Document("", null)
++        require(Files.isRegularFile(p, NOFOLLOW_LINKS) && Files.size(p) <= 262144) { "Select a text file up to 256 KiB" }
++        val bytes = Files.newInputStream(p, NOFOLLOW_LINKS).use { it.readBytes() }
++        return Document(bytes.decodeToString(throwOnInvalidSequence=true),digest(bytes))
++    }
++
++    fun list(name: String): List<String> {
++        val dir = path(name)
++        require(Files.isDirectory(dir, NOFOLLOW_LINKS))
++        return Files.newDirectoryStream(dir).use { entries ->
++            entries.map { it.fileName.toString() + if (Files.isDirectory(it, NOFOLLOW_LINKS)) "/" else "" }.sorted()
++        }
++    }
++
++    @Synchronized fun draft(name: String, dirty: Boolean) {
++        if (dirty) { check(!locked); drafts.add(name) } else drafts.remove(name)
++    }
++
++    @Synchronized fun acquire() {
++        check(!locked && drafts.isEmpty()) { "Save or discard edits before continuing" }
++        locked = true
++    }
++    @Synchronized fun release() { locked = false }
++
++    private fun replace(p: Path, prepare: (Path) -> Unit) {
++        val tmp = Files.createTempFile(p.parent, ".save-", ".tmp")
++        try {
++            prepare(tmp)
++            Files.move(tmp,p,ATOMIC_MOVE,REPLACE_EXISTING)
++        } finally { Files.deleteIfExists(tmp) }
++    }
++
++    @Synchronized fun mkdir(name: String) {
++        check(!locked)
++        Files.createDirectory(path(name))
++    }
++
++    @Synchronized fun save(name: String, expected: String?, text: String) {
++        check(!locked)
++        val p = path(name)
++        val bytes = text.toByteArray()
++        require(bytes.size <= 262144)
++        replace(p) { tmp ->
++            Files.write(tmp,bytes)
++            if (expected != null && Files.isExecutable(p)) check(tmp.toFile().setExecutable(true,true))
++            check(read(name).version == expected) { "Conflict. Compare with the disk version." }
++        }
++        drafts.remove(name)
++    }
++
++    // One small record per delegated text edit. Nothing is allocated on disk for chat or reads.
++    private fun folder(id: String): Path {
++        require(java.util.UUID.fromString(id).toString() == id)
++        return copies.resolve(id)
++    }
++
++    private fun version(p: Path): String? {
++        if (Files.notExists(p, NOFOLLOW_LINKS)) return null
++        require(Files.isRegularFile(p, NOFOLLOW_LINKS)) { "Expected a regular file" }
++        val hash = MessageDigest.getInstance("SHA-256")
++        Files.newInputStream(p,NOFOLLOW_LINKS).use { stream ->
++            val buf = ByteArray(65536)
++            while (true) {
++                val n = stream.read(buf)
++                if (n < 0) break
++                hash.update(buf,0,n)
++            }
++        }
++        return hash.digest().joinToString("") { "%02x".format(it) } + ":" + Files.isExecutable(p)
++    }
++
++    private fun record(p: Path) = JSONObject(String(Files.readAllBytes(p), Charsets.UTF_8))
++    private fun store(p: Path, data: JSONObject) = replace(p) { Files.write(it,data.toString().toByteArray()) }
++
++    fun writeAcp(id: String, request: JSONObject) {
++        val absolute = request.getString("path")
++        require(absolute.startsWith("/workspace/"))
++        val meta = request.optJSONObject("_meta")
++        val encoding = meta?.optString("encoding").orEmpty().lowercase().replace("-","")
++        require(encoding in listOf("","utf8","utf8bom"))
++        var content = request.getString("content")
++        if (meta?.optString("lineEnding") == "crlf")
++            content = content.replace("\r\n","\n").replace("\n","\r\n")
++        writeAgent(id,absolute.removePrefix("/workspace/"),content)
++    }
++
++    @Synchronized fun writeAgent(id: String, name: String, text: String) {
++        check(locked)
++        require(name.isNotEmpty() && ".git" !in name.split('/')) { "Git metadata cannot be edited" }
++        val target = path(name)
++        val before = version(target)
++        val bytes = text.toByteArray()
++        val after = digest(bytes) + ":" + Files.isExecutable(target)
++        if (before == after) return
++        val dir = folder(id)
++        Files.createDirectories(dir)
++        val key = digest(name.toByteArray())
++        val meta = dir.resolve("$key.json")
++        val backup = dir.resolve(key)
++        val previous = if (Files.exists(meta)) record(meta) else null
++        if (previous != null) {
++            check(previous.getString("after") == before) { "File changed outside the editor" }
++        } else if (before != null) {
++            replace(backup) { Files.copy(target,it,REPLACE_EXISTING,COPY_ATTRIBUTES,NOFOLLOW_LINKS) }
++            check(version(backup) == before) { "Original could not be verified" }
++        }
++        val entry = JSONObject().put("path",name).put("before",previous?.getString("before") ?: before.orEmpty())
++            .put("after",after)
++        // Persist intent before rename. On recovery only the exact written version can be undone.
++        val tmp = Files.createTempFile(target.parent,".agent-", ".tmp")
++        try {
++            Files.write(tmp,bytes)
++            if (Files.isExecutable(target)) check(tmp.toFile().setExecutable(true,true))
++            store(meta,entry)
++            try {
++                check(version(path(name)) == before) { "File changed during save" }
++                Files.move(tmp,target,ATOMIC_MOVE,REPLACE_EXISTING)
++            } catch (e: Exception) {
++                if (previous == null) Files.deleteIfExists(meta) else store(meta,previous)
++                throw e
++            }
++        } finally { Files.deleteIfExists(tmp) }
++    }
++
++    private fun edits(id: String): List<JSONObject> {
++        val dir = folder(id)
++        if (Files.notExists(dir)) return emptyList()
++        return Files.newDirectoryStream(dir,"*.json").use { entries ->
++            entries.map(::record).filter { it.getString("before") != it.getString("after") }
++        }
++    }
++
++    fun paths(id: String) = edits(id).map { it.getString("path") }.sorted()
++
++    @Synchronized fun rollback(id: String): List<String> {
++        check(locked)
++        val skipped = mutableListOf<String>()
++        for (entry in edits(id)) {
++            val name = entry.getString("path")
++            try {
++                require(".git" !in name.split('/'))
++                val target = path(name)
++                val before = entry.getString("before")
++                val expected = entry.getString("after")
++                val current = version(target)
++                if (current.orEmpty() == before) continue
++                check(current == expected)
++                if (before.isEmpty()) {
++                    Files.delete(target)
++                } else {
++                    val backup = folder(id).resolve(digest(name.toByteArray()))
++                    replace(target) { tmp ->
++                        Files.copy(backup,tmp,REPLACE_EXISTING,COPY_ATTRIBUTES,NOFOLLOW_LINKS)
++                        check(version(tmp) == before && version(path(name)) == expected)
++                    }
++                }
++            } catch (_: Exception) {
++                skipped.add(name)
++            }
++        }
++        return skipped.sorted()
++    }
++
++    fun prune(keep: String?) {
++        Files.newDirectoryStream(copies).use { entries ->
++            for (p in entries) {
++                val name = p.fileName.toString()
++                if (name != keep && name.matches(Regex("[a-f0-9-]{36}")))
++                    LinuxRootfs.deleteRecursivelyNoFollow(p)
++            }
++        }
++    }
++}
+diff --git a/Android-App/MobiInfer-Android/tools/linux-shell/Agent.Dockerfile b/Android-App/MobiInfer-Android/tools/linux-shell/Agent.Dockerfile
+index 5c27923..70bfd2c 100644
+--- a/Android-App/MobiInfer-Android/tools/linux-shell/Agent.Dockerfile
++++ b/Android-App/MobiInfer-Android/tools/linux-shell/Agent.Dockerfile
+@@ -6,22 +6,29 @@ RUN corepack enable && corepack pnpm install --frozen-lockfile && \
+     npm run build && npm run bundle && \
+     cp scripts/cli-entry.js LICENSE package.json dist/ && chmod 755 dist/cli-entry.js
+ 
+-FROM scratch AS runtime
++FROM scratch AS base
+ ADD alpine.tar.gz /
+ COPY --from=compiler /src/dist/ /opt/qwen-code/
+ COPY bridge.mjs /opt/bridge.mjs
+ COPY runtime/ /opt/runtime/
+ WORKDIR /opt/runtime
++ARG PROFILE=full
+ RUN printf '%s\n' https://dl-cdn.alpinelinux.org/alpine/v3.25/main https://dl-cdn.alpinelinux.org/alpine/v3.25/community > /etc/apk/repositories && \
+-    apk add --no-cache $(cat alpine.lock) && \
++    case "$PROFILE" in \
++      minimal) packages='bash|busybox|nodejs|git|ripgrep|python3' ;; \
++      compiler) packages='bash|busybox|nodejs|git|ripgrep|python3|gcc|musl-dev|linux-headers' ;; \
++      full) packages='.*' ;; *) exit 2 ;; esac && \
++    apk add --no-cache $(grep -E "^($packages)=" alpine.lock) && \
+     mkdir -p /opt/skills /opt/templates /opt/offline-packages /home/agent/.qwen /usr/local/bin /proc /sys /dev /tmp && \
+     ln -s ../../../opt/qwen-code/cli-entry.js /usr/local/bin/qwen && \
++    echo "$PROFILE" > profile && apk info -v > packages.txt
++RUN if [ "$PROFILE" = full ]; then \
+     npm ci --omit=dev --ignore-scripts --no-audit --no-fund --cache=/tmp/npm-cache && \
+     rm -rf /tmp/npm-cache && \
+     ln -s ../../../opt/runtime/node_modules/eslint/bin/eslint.js /usr/local/bin/eslint && \
+     python3 -m pip download --only-binary=:all: --no-cache-dir --no-deps --require-hashes -r requirements.txt -d /opt/offline-packages && \
+     python3 -m pip install --no-index --no-cache-dir --no-deps --require-hashes --no-compile \
+         --find-links=/opt/offline-packages --target="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" -r requirements.txt && \
+-    apk info -v > packages.txt && python3 -m pip freeze --all > python-packages.txt
++    python3 -m pip freeze --all > python-packages.txt || exit 1; fi
+ FROM scratch
+-COPY --from=runtime / /
++COPY --from=base / /
+diff --git a/Android-App/MobiInfer-Android/tools/linux-shell/WorkspaceTest.kt b/Android-App/MobiInfer-Android/tools/linux-shell/WorkspaceTest.kt
+new file mode 100644
+index 0000000..ce1ae4d
+--- /dev/null
++++ b/Android-App/MobiInfer-Android/tools/linux-shell/WorkspaceTest.kt
+@@ -0,0 +1,63 @@
++package com.mobiinfer.demo
++
++import java.nio.file.Files
++import org.json.JSONObject
++import java.util.UUID
++
++fun main() {
++    val base = Files.createTempDirectory("workspace-test")
++    try {
++        val w = Workspace(base)
++        w.initialize()
++        w.release()
++        w.save("projects/file",null,"uncommitted")
++        val version = w.read("projects/file").version
++        check(runCatching { w.save("projects/file",null,"wrong") }.isFailure)
++        check(runCatching { w.read("../outside") }.isFailure)
++        val link = Files.createSymbolicLink(w.root.resolve("alias"),base)
++        check(runCatching { w.save("alias/test",null,"escape") }.isFailure)
++        Files.delete(link)
++        w.draft("x",true)
++        check(runCatching { w.acquire() }.isFailure)
++        w.draft("x",false)
++        w.acquire()
++        check(runCatching { w.acquire() }.isFailure)
++        check(runCatching { w.save("projects/file",version,"blocked") }.isFailure)
++        val id = UUID.randomUUID().toString()
++        val empty = UUID.randomUUID().toString()
++        val outside = Files.createSymbolicLink(w.root.resolve("alias"),base)
++        val large = w.root.resolve("large.bin")
++        java.io.RandomAccessFile(large.toFile(),"rw").use { it.setLength(80L shl 20) }
++        fun write(path: String, text: String) = w.writeAcp(id,JSONObject()
++            .put("path",path).put("content",text))
++        check(w.paths(empty).isEmpty())
++        check(runCatching { write("/workspace/alias/escape","x") }.isFailure)
++        check(runCatching { write("/workspace/../escape","x") }.isFailure)
++        check(runCatching { write("/workspace/.git/config","x") }.isFailure)
++        check(runCatching { write("/tmp/out","x") }.isFailure)
++        write("/workspace/projects/file","uncommitted")
++        check(!Files.exists(base.resolve("checkpoints").resolve(id)))
++        write("/workspace/projects/file","first")
++        write("/workspace/projects/file","second")
++        write("/workspace/new","content")
++        write("/workspace/conflict","original")
++        check(w.paths(id)==listOf("conflict","new","projects/file"))
++        val dir = base.resolve("checkpoints").resolve(id)
++        check(dir.toFile().listFiles()!!.count { !it.name.endsWith(".json") } == 1)
++        w.prune(id)
++        check(w.paths(empty).isEmpty())
++        val changed = w.root.resolve("conflict")
++        Files.write(changed,"manual".toByteArray())
++        check(runCatching { write("/workspace/conflict","replacement") }.isFailure)
++        val reopened = Workspace(base)
++        reopened.initialize()
++        check(reopened.rollback(id)==listOf("conflict"))
++        check(w.read("projects/file").text=="uncommitted")
++        check(!Files.exists(w.root.resolve("new")))
++        check(w.read("conflict").text=="manual")
++        check(Files.size(large)==80L shl 20 && Files.isSymbolicLink(outside))
++        w.prune(null)
++        check(!Files.exists(dir))
++        println("Workspace checks passed")
++    } finally { base.toFile().deleteRecursively() }
++}
+diff --git a/Android-App/MobiInfer-Android/tools/linux-shell/image.py b/Android-App/MobiInfer-Android/tools/linux-shell/image.py
+index 3a437fd..0ae4986 100644
+--- a/Android-App/MobiInfer-Android/tools/linux-shell/image.py
++++ b/Android-App/MobiInfer-Android/tools/linux-shell/image.py
+@@ -54,12 +54,12 @@ def normalize(src, dest):
+             info.size = len(value)
+             out.addfile(info, io.BytesIO(value))
+ 
+-def build(alpine, assets, cache, offline):
++def build(alpine, assets, cache, offline, profile="full"):
+     inputs = [alpine, HERE/'Agent.Dockerfile', HERE/'bridge.mjs', Path(__file__)]
+     runtime = sorted((HERE / 'runtime').glob('*'))
+     inputs.extend(p for p in runtime if p.is_file())
+     revision = source_digest()
+-    key = hashlib.sha256(revision.encode() + b''.join(p.read_bytes() for p in inputs)).hexdigest()
++    key = hashlib.sha256(profile.encode() + revision.encode() + b''.join(p.read_bytes() for p in inputs)).hexdigest()
+     cached = cache / ('agent-'+key+'.bin')
+     marker = cached.with_suffix('.sha256')
+     def digest(p):
+@@ -81,7 +81,7 @@ def build(alpine, assets, cache, offline):
+                 if item.is_file():
+                     shutil.copyfile(item,ctx/'runtime'/item.name)
+             subprocess.run(['docker','buildx','build','--platform','linux/arm64',
+-                '--build-context','qwen_src='+str(QWEN),
++                '--build-arg','PROFILE='+profile, '--build-context','qwen_src='+str(QWEN),
+                 '--output','type=tar,dest='+str(work/'root.tar'),str(ctx)],check=True)
+             normalize(work/'root.tar',work/'image.bin')
+             os.replace(work/'image.bin',cached)
+diff --git a/Android-App/MobiInfer-Android/tools/linux-shell/launch.c b/Android-App/MobiInfer-Android/tools/linux-shell/launch.c
+index c727687..298a7d9 100755
+--- a/Android-App/MobiInfer-Android/tools/linux-shell/launch.c
++++ b/Android-App/MobiInfer-Android/tools/linux-shell/launch.c
+@@ -1,6 +1,7 @@
+ // Android Process.destroy() sends SIGTERM. PRoot ignores SIGTERM, so keep a
+ // waitable parent with the normal signal disposition for each invocation.
+ #include <errno.h>
++#include <poll.h>
+ #include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -23,6 +24,8 @@ int main(int argc, char ** argv) {
+         return 125;
+     }
+ 
++    // Adopt orphaned grandchildren. Only exit 73 certifies a drained tree.
++    if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) return 125;
+     const pid_t supervisor = getpid();
+     const pid_t tracer = fork();
+     if (tracer < 0) {
+@@ -40,10 +43,20 @@ int main(int argc, char ** argv) {
+     }
+ 
+     int status;
+-    while (waitpid(tracer, &status, 0) < 0) {
+-        if (errno != EINTR) {
+-            return 125;
++    struct pollfd control = { .fd = STDIN_FILENO, .events = 0 };
++    for (;;) {
++        pid_t done = waitpid(tracer, &status, WNOHANG);
++        if (done == tracer) break;
++        if (done < 0 && errno != EINTR) return 125;
++        // Closing the ACP input pipe asks us to stop the tracer. EXITKILL
++        // terminates its tracees. Never report success with live children.
++        if (poll(&control, 1, 100) > 0 && (control.revents & POLLHUP)) {
++            kill(tracer, SIGKILL);
++            break;
+         }
+     }
+-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
++    for (;;) {
++        if (waitpid(-1, &status, 0) >= 0 || errno == EINTR) continue;
++        return errno == ECHILD ? 73 : 125;
++    }
+ }
+diff --git a/Android-App/MobiInfer-Android/tools/linux-shell/prepare.py b/Android-App/MobiInfer-Android/tools/linux-shell/prepare.py
+index a05f92e..dbe3410 100755
+--- a/Android-App/MobiInfer-Android/tools/linux-shell/prepare.py
++++ b/Android-App/MobiInfer-Android/tools/linux-shell/prepare.py
+@@ -226,6 +226,7 @@ def main():
+         type=Path,
+         help="Only the instrumentation APK gets an offline test fixture.",
+     )
++    parser.add_argument("--profile",choices=["full","minimal","compiler"],default="full")
+     args = parser.parse_args()
+     if not (args.fetch_only or args.test_assets) and (
+         not args.ndk or not args.assets or not args.libs
+@@ -253,7 +254,7 @@ def main():
+     for name in ("rootfs.zip", "version.txt"):
+         (assets / name).unlink(missing_ok=True)
+     from image import build
+-    build(archives["alpine"], assets, args.cache.resolve(), args.offline)
++    build(archives["alpine"], assets, args.cache.resolve(), args.offline, args.profile)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/README.md b/README.md
+index 4a5d9dd..37ba8ac 100644
+--- a/README.md
++++ b/README.md
+@@ -6,8 +6,8 @@ Version 0.4.0 builds on [MobiInfer Android v0.5.16.1](https://github.com/IPADS-S
+ 
+ 1. Open **Models** and choose a trusted folder containing `models/qwen4-les-hexagon.gguf` and `experts-htp-tiled/manifest.json`. The manifest must reference 40 matching `layer_NNN.bin` files. Import creates a private copy. File and header checks do not establish authenticity or weight compatibility.
+ 2. Load the model on a compatible Qualcomm Hexagon device. The initial configuration uses a 4,096-token context and a 10,200 MB memory budget. Standalone GGUF files and draft weights are not supported by this importer.
+-3. Open **Agent** and enter a task. On the first request the app extracts the bundled Linux image. Web tools are optional for each session.
+-4. Use **Stop** to interrupt a task and close its session. **New chat** closes the current agent process and clears the on-screen conversation. Files in `/workspace` stay available. Close the session before unloading the model.
++3. Open **Agent** and enter a task. The app prepares the bundled Linux image at startup. Choose the working directory and grant trust for each request. Web tools are optional.
++4. Use **Stop** to interrupt a task and close its session. **New chat** closes the current agent process and clears the on-screen conversation. Files in `/workspace` stay available. Select a saved session from **Files** to reload it on the next request.
+ 
+ Only use projects you trust. Commands can modify other projects and access the network with the app's permissions. PRoot does not isolate privileges. Web settings only govern selected agent tools.
+ 
+@@ -19,6 +19,8 @@ The build host needs JDK 17 or 21, Android SDK 36.1, NDK 27.0.12077973, CMake 4.
+ 
+ The first build needs network access to Gradle dependencies, KleidiAI, Alpine, Node.js, npm, pnpm and PyPI. The phone receives the runtime inside the APK. Model weights are imported separately.
+ 
++The default Alpine profile is full. Gradle also accepts `-PlinuxProfile=minimal` or `-PlinuxProfile=compiler`.
++
+ From the repository root on Linux or macOS, the release command is
+ 
+ ```sh
+@@ -40,6 +42,6 @@ The Android inference path uses `MobiInferContentGenerator` with Node.js fetch a
+ 
+ ## Development status
+ 
+-Build and device validation are pending. The Compose UI currently covers Agent and Models. Workspace browsing, editing, terminal UI, persistent conversation recovery, per-project trust and version rollback remain in development. Uninstalling or clearing app data removes local copies and workspace files.
++Build and device validation are pending. Use **Files** to browse the workspace and edit UTF-8 files up to 256 KiB. Undo covers the last task with delegated UTF-8 edits across all chats. The app saves the original of each affected file once, outside the workspace. A read-only turn keeps the previous undo point. There is no workspace size or entry count limit for undo. Unchanged new files are removed on rollback. Files changed afterwards are skipped. Shell commands, direct writes outside ACP, created directories and Git metadata are outside undo coverage. Session recovery uses ACP session/load. A pending operation after app death blocks writes until the device restarts. Terminal UI remains in development. Uninstalling or clearing app data removes local copies and workspace files.
+ 
+ Licenses and attribution are in LICENSE, THIRD_PARTY_NOTICES.md, licenses, Android-App/LICENSE and the individual dependency directories.
+diff --git a/third_party/qwen-code/packages/cli/src/acp-integration/acpAgent.ts b/third_party/qwen-code/packages/cli/src/acp-integration/acpAgent.ts
+index 5eaf527..a560c07 100644
+--- a/third_party/qwen-code/packages/cli/src/acp-integration/acpAgent.ts
++++ b/third_party/qwen-code/packages/cli/src/acp-integration/acpAgent.ts
+@@ -6468,7 +6468,7 @@ class QwenAgent implements Agent {
+ 
+   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+     if (Reflect.get(globalThis, '__localAgentAndroid') &&
+-        (params.cwd !== '/workspace' || params.mcpServers?.length || this.sessions.size)) {
++        (params.cwd !== process.cwd() || params.mcpServers?.length || this.sessions.size)) {
+       throw new RequestError(-32602, 'Expected one local workspace session');
+     }
+     const { cwd, mcpServers } = params;
+@@ -6686,6 +6686,10 @@ class QwenAgent implements Agent {
+   }
+ 
+   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
++    if (Reflect.get(globalThis, '__localAgentAndroid') &&
++        (params.cwd !== process.cwd() || params.mcpServers?.length || this.sessions.size)) {
++      throw new RequestError(-32602, 'Expected one local workspace session');
++    }
+     const sessionId = normalizeSessionIdForLookup(params.sessionId);
+     const executionEngine = requestedExecutionEngine(
+       params._meta,
+diff --git a/third_party/qwen-code/packages/settings/src/config/trustedFolders.ts b/third_party/qwen-code/packages/settings/src/config/trustedFolders.ts
+index 8a261bd..0d4c7c7 100644
+--- a/third_party/qwen-code/packages/settings/src/config/trustedFolders.ts
++++ b/third_party/qwen-code/packages/settings/src/config/trustedFolders.ts
+@@ -121,6 +121,7 @@ export class LoadedTrustedFolders {
+    * @returns
+    */
+   isPathTrusted(location: string): boolean | undefined {
++    if (Reflect.get(globalThis, '__localAgentAndroid')) return location === process.cwd();
+     return resolveTrustDecision(
+       buildTrustPrecedenceRules(this.rules),
+       getPathComparisonVariants(location),
+@@ -323,6 +324,7 @@ function writeTrustedFolders(
+ 
+ /** Is folder trust feature enabled per the current applied settings */
+ export function isFolderTrustEnabled(settings: Settings): boolean {
++  if (Reflect.get(globalThis, '__localAgentAndroid')) return true;
+   const folderTrustSetting = settings.security?.folderTrust?.enabled ?? false;
+   return folderTrustSetting;
+ }
+@@ -445,6 +447,16 @@ export function getWorkspaceTrustStatus(
+   workspaceCwd: string,
+   trustConfig?: Record<string, TrustLevel>,
+ ): WorkspaceTrustStatus {
++  if (Reflect.get(globalThis, '__localAgentAndroid')) {
++    return {
++      v: 1, workspaceCwd, folderTrustEnabled: true,
++      effective: {
++        state: workspaceCwd === process.cwd() ? 'trusted' : 'untrusted',
++        source: 'ide',
++      },
++      explicitTrustLevel: null, requiresDaemonRestartForChanges: true,
++    };
++  }
+   if (!isFolderTrustEnabled(settings)) {
+     return {
+       v: 1,
