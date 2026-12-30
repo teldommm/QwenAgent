@@ -6468,7 +6468,7 @@ class QwenAgent implements Agent {
 
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
     if (Reflect.get(globalThis, '__localAgentAndroid') &&
-        (params.cwd !== '/workspace' || params.mcpServers?.length || this.sessions.size)) {
+        (params.cwd !== process.cwd() || params.mcpServers?.length || this.sessions.size)) {
       throw new RequestError(-32602, 'Expected one local workspace session');
     }
     const { cwd, mcpServers } = params;
@@ -6686,6 +6686,10 @@ class QwenAgent implements Agent {
   }
 
   async loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
+    if (Reflect.get(globalThis, '__localAgentAndroid') &&
+        (params.cwd !== process.cwd() || params.mcpServers?.length || this.sessions.size)) {
+      throw new RequestError(-32602, 'Expected one local workspace session');
+    }
     const sessionId = normalizeSessionIdForLookup(params.sessionId);
     const executionEngine = requestedExecutionEngine(
       params._meta,

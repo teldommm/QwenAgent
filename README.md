@@ -6,8 +6,8 @@ Version 0.4.0 builds on [MobiInfer Android v0.5.16.1](https://github.com/IPADS-S
 
 1. Open **Models** and choose a trusted folder containing `models/qwen4-les-hexagon.gguf` and `experts-htp-tiled/manifest.json`. The manifest must reference 40 matching `layer_NNN.bin` files. Import creates a private copy. File and header checks do not establish authenticity or weight compatibility.
 2. Load the model on a compatible Qualcomm Hexagon device. The initial configuration uses a 4,096-token context and a 10,200 MB memory budget. Standalone GGUF files and draft weights are not supported by this importer.
-3. Open **Agent** and enter a task. On the first request the app extracts the bundled Linux image. Web tools are optional for each session.
-4. Use **Stop** to interrupt a task and close its session. **New chat** closes the current agent process and clears the on-screen conversation. Files in `/workspace` stay available. Close the session before unloading the model.
+3. Open **Agent** and enter a task. The app prepares the bundled Linux image at startup. Choose the working directory and grant trust for each request. Web tools are optional.
+4. Use **Stop** to interrupt a task and close its session. **New chat** closes the current agent process and clears the on-screen conversation. Files in `/workspace` stay available. Select a saved session from **Files** to reload it on the next request.
 
 Only use projects you trust. Commands can modify other projects and access the network with the app's permissions. PRoot does not isolate privileges. Web settings only govern selected agent tools.
 
@@ -18,6 +18,8 @@ Keep the entire repository together. Open `Android-App/MobiInfer-Android` in And
 The build host needs JDK 17 or 21, Android SDK 36.1, NDK 27.0.12077973, CMake 4.1.2, Python 3.10+, and Docker Buildx with Linux ARM64 execution support. Configure `ANDROID_HOME`, `HEXAGON_SDK_ROOT` and `HEXAGON_TOOLS_ROOT`. See [Hexagon runtime notes](Android-App/HEXAGON_RUNTIME.md). A build without the Hexagon SDK cannot load the selected NPU model.
 
 The first build needs network access to Gradle dependencies, KleidiAI, Alpine, Node.js, npm, pnpm and PyPI. The phone receives the runtime inside the APK. Model weights are imported separately.
+
+The default Alpine profile is full. Gradle also accepts `-PlinuxProfile=minimal` or `-PlinuxProfile=compiler`.
 
 From the repository root on Linux or macOS, the release command is
 
@@ -40,6 +42,6 @@ The Android inference path uses `MobiInferContentGenerator` with Node.js fetch a
 
 ## Development status
 
-Build and device validation are pending. The Compose UI currently covers Agent and Models. Workspace browsing, editing, terminal UI, persistent conversation recovery, per-project trust and version rollback remain in development. Uninstalling or clearing app data removes local copies and workspace files.
+Build and device validation are pending. Use **Files** to browse the workspace and edit UTF-8 files up to 256 KiB. Undo covers the last task with delegated UTF-8 edits across all chats. The app saves the original of each affected file once, outside the workspace. A read-only turn keeps the previous undo point. There is no workspace size or entry count limit for undo. Unchanged new files are removed on rollback. Files changed afterwards are skipped. Shell commands, direct writes outside ACP, created directories and Git metadata are outside undo coverage. Session recovery uses ACP session/load. A pending operation after app death blocks writes until the device restarts. Terminal UI remains in development. Uninstalling or clearing app data removes local copies and workspace files.
 
 Licenses and attribution are in LICENSE, THIRD_PARTY_NOTICES.md, licenses, Android-App/LICENSE and the individual dependency directories.

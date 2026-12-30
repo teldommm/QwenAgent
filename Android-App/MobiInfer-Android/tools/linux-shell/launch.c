@@ -1,6 +1,7 @@
 // Android Process.destroy() sends SIGTERM. PRoot ignores SIGTERM, so keep a
 // waitable parent with the normal signal disposition for each invocation.
 #include <errno.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,8 @@ int main(int argc, char ** argv) {
         return 125;
     }
 
+    // Adopt orphaned grandchildren. Only exit 73 certifies a drained tree.
+    if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) return 125;
     const pid_t supervisor = getpid();
     const pid_t tracer = fork();
     if (tracer < 0) {
@@ -40,10 +43,20 @@ int main(int argc, char ** argv) {
     }
 
     int status;
-    while (waitpid(tracer, &status, 0) < 0) {
-        if (errno != EINTR) {
-            return 125;
+    struct pollfd control = { .fd = STDIN_FILENO, .events = 0 };
+    for (;;) {
+        pid_t done = waitpid(tracer, &status, WNOHANG);
+        if (done == tracer) break;
+        if (done < 0 && errno != EINTR) return 125;
+        // Closing the ACP input pipe asks us to stop the tracer. EXITKILL
+        // terminates its tracees. Never report success with live children.
+        if (poll(&control, 1, 100) > 0 && (control.revents & POLLHUP)) {
+            kill(tracer, SIGKILL);
+            break;
         }
     }
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    for (;;) {
+        if (waitpid(-1, &status, 0) >= 0 || errno == EINTR) continue;
+        return errno == ECHILD ? 73 : 125;
+    }
 }

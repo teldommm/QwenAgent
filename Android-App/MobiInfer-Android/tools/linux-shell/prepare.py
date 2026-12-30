@@ -226,6 +226,7 @@ def main():
         type=Path,
         help="Only the instrumentation APK gets an offline test fixture.",
     )
+    parser.add_argument("--profile",choices=["full","minimal","compiler"],default="full")
     args = parser.parse_args()
     if not (args.fetch_only or args.test_assets) and (
         not args.ndk or not args.assets or not args.libs
@@ -253,7 +254,7 @@ def main():
     for name in ("rootfs.zip", "version.txt"):
         (assets / name).unlink(missing_ok=True)
     from image import build
-    build(archives["alpine"], assets, args.cache.resolve(), args.offline)
+    build(archives["alpine"], assets, args.cache.resolve(), args.offline, args.profile)
 
 
 if __name__ == "__main__":

@@ -494,6 +494,8 @@ afterEvaluate {
 }
 
 dependencies {
+    implementation("androidx.room:room-runtime:2.7.2")
+    annotationProcessor("androidx.room:room-compiler:2.7.2")
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")
@@ -520,8 +522,10 @@ androidComponents.onVariants { variant ->
             exclude("**/node_modules/**")
         })
         inputs.property("ndkVersion", MOBI_NDK_VERSION)
+        val profile = providers.gradleProperty("linuxProfile").getOrElse("full")
+        inputs.property("linuxProfile", profile)
         commandLine(
-            "python3", dir.resolve("prepare.py"),
+            "python3", dir.resolve("prepare.py"), "--profile", profile,
             "--ndk", "$sdkRoot/ndk/$MOBI_NDK_VERSION", "--cache", cache,
         )
         if (gradle.startParameter.isOffline) args("--offline")

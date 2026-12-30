@@ -54,12 +54,12 @@ def normalize(src, dest):
             info.size = len(value)
             out.addfile(info, io.BytesIO(value))
 
-def build(alpine, assets, cache, offline):
+def build(alpine, assets, cache, offline, profile="full"):
     inputs = [alpine, HERE/'Agent.Dockerfile', HERE/'bridge.mjs', Path(__file__)]
     runtime = sorted((HERE / 'runtime').glob('*'))
     inputs.extend(p for p in runtime if p.is_file())
     revision = source_digest()
-    key = hashlib.sha256(revision.encode() + b''.join(p.read_bytes() for p in inputs)).hexdigest()
+    key = hashlib.sha256(profile.encode() + revision.encode() + b''.join(p.read_bytes() for p in inputs)).hexdigest()
     cached = cache / ('agent-'+key+'.bin')
     marker = cached.with_suffix('.sha256')
     def digest(p):
@@ -81,7 +81,7 @@ def build(alpine, assets, cache, offline):
                 if item.is_file():
                     shutil.copyfile(item,ctx/'runtime'/item.name)
             subprocess.run(['docker','buildx','build','--platform','linux/arm64',
-                '--build-context','qwen_src='+str(QWEN),
+                '--build-arg','PROFILE='+profile, '--build-context','qwen_src='+str(QWEN),
                 '--output','type=tar,dest='+str(work/'root.tar'),str(ctx)],check=True)
             normalize(work/'root.tar',work/'image.bin')
             os.replace(work/'image.bin',cached)

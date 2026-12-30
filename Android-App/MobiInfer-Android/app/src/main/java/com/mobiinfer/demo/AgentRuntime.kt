@@ -13,6 +13,16 @@ internal class AgentRuntime(private val app: Application) {
     // PR_SET_PDEATHSIG follows the spawning thread. Keep it alive for all processes.
     private val launcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val base = app.noBackupFilesDir.resolve("linux").toPath()
+    val workspace = Workspace(base)
+    val journal by lazy {
+        androidx.room.Room.databaseBuilder(app, TaskJournal::class.java, "operations.db").build().entries()
+    }
+    val boot get() = android.provider.Settings.Global.getInt(app.contentResolver, "boot_count", -1)
+    suspend fun prepare() = withContext(launcher) {
+        workspace.initialize()
+        install()
+        Unit
+    }
     private val image get() = app.assets.open("linux-shell/image.bin")
 
     private suspend fun install(): File {
@@ -21,7 +31,7 @@ internal class AgentRuntime(private val app: Application) {
         val version = props.getProperty("version")
         require(version.matches(Regex("alpine-agent-[a-f0-9]{20}")))
         val root = base.resolve(version)
-        for (dir in listOf("tmp","home","work","work/projects","work/shared","work/artifacts","work/downloads"))
+        for (dir in listOf("tmp","home"))
             Files.createDirectories(base.resolve(dir))
         if (!LinuxRootfs.complete(root)) {
             val required = props.getProperty("installedBytes").toLong() + 128L * 1024 * 1024
@@ -51,7 +61,7 @@ internal class AgentRuntime(private val app: Application) {
         return root.toFile()
     }
 
-    suspend fun start(model: LlamaEngine.Session, web: Boolean): Process = withContext(launcher) {
+    suspend fun start(model: LlamaEngine.Session, web: Boolean, cwd: String): Process = withContext(launcher) {
         val root = install()
         val libs = File(app.applicationInfo.nativeLibraryDir)
         val cmd = ProcessBuilder(
@@ -60,8 +70,8 @@ internal class AgentRuntime(private val app: Application) {
             "-b", base.resolve("work").toString()+":/workspace",
             "-b", base.resolve("home").toString()+":/home/agent",
             "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom",
-            "-w", "/workspace", "/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
-            "--acp", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"
+            "-w", cwd, "/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
+            "--acp", "--include-directories=/workspace", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"
         ).directory(base.toFile())
         cmd.environment().apply {
             clear()
@@ -88,14 +98,6 @@ internal class AgentRuntime(private val app: Application) {
             put("NO_COLOR","1")
             put("DO_NOT_TRACK","1")
         }
-        val child = cmd.start()
-        try {
-            child.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
-            child.outputStream.flush()
-            child
-        } catch (e: Throwable) {
-            child.destroyForcibly()
-            throw e
-        }
+        cmd.start()
     }
 }

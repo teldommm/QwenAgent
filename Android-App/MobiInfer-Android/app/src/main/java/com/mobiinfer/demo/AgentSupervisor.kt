@@ -12,7 +12,7 @@ internal data class Turn(val user: Boolean, val text: String)
 internal data class Approval(val title: String, val detail: String, val answer: CompletableDeferred<Boolean>)
 internal data class Conversation(
     val turns: List<Turn> = emptyList(), val busy: Boolean = false,
-    val connected: Boolean = false, val status: String = "",
+    val project: String = "", val selected: String = "", val connected: Boolean = false, val status: String = "",
     val approval: Approval? = null, val stopping: Boolean = false
 )
 
@@ -28,40 +28,109 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
     @Volatile private var out: BufferedWriter? = null
     @Volatile private var session = ""
     private var sequence = 0
-    private var leased = false
 
-    @Synchronized fun send(text: String, web: Boolean = false) {
-        val old = state.value
-        if (old.busy || old.stopping || text.isBlank()) return
-        val model = if (!leased) models.acquire() else models.session
-        if (model == null) {
-            state.value = old.copy(status = "Load a model in Models first.")
-            return
-        }
-        leased = true
-        state.value = old.copy(busy=true, status="Preparing…",
-            turns=old.turns + Turn(true,text) + Turn(false,""))
+    val files = runtime.workspace
+    private val ops = Operations(runtime)
+    private var restoring = false
+    @Volatile private var ready = false
+    init {
+        state.value = Conversation(busy=true,stopping=true,status="Preparing Linux…")
         scope.launch {
             try {
-                if (child == null) connect(model, web)
+                runtime.prepare()
+                val message = ops.recover()
+                files.release()
+                ready = true
+                state.value = Conversation(status=message)
+            } catch (e: Exception) {
+                state.value = Conversation(status=e.message ?: "Initialization failed")
+            }
+        }
+    }
+
+    fun sessions() = ops.sessions()
+
+    @Synchronized fun select(id: String?, directory: String) {
+        if (!ready || state.value.busy) return
+        session = id.orEmpty()
+        state.value = Conversation(project=directory, selected=session)
+    }
+
+    @Synchronized fun undo() {
+        if (!ready || state.value.busy) return
+        state.update { it.copy(busy=true,stopping=true,status="Restoring…") }
+        scope.launch {
+            val result = runCatching {
+                files.acquire()
+                try { ops.undo() } finally { files.release() }
+            }
+            state.update { it.copy(busy=false,stopping=false,status=result.getOrElse { e -> e.message ?: "Restore failed" }) }
+        }
+    }
+
+    @Synchronized fun send(text: String, web: Boolean, project: String) {
+        val old = state.value
+        if (!ready || old.busy || old.stopping || text.isBlank()) return
+        if (session.isNotBlank() && project != old.project) return
+        val model = models.acquire() ?: return
+        state.value = old.copy(busy=true, status="Preparing…",project=project)
+        scope.launch {
+            var row: TaskJournal.Entry? = null
+            var acquired = false
+            var outcome = "interrupted"
+            var message = ""
+            try {
+                files.acquire()
+                acquired = true
+                val cwd = files.project(project)
+                val prefix = if (session.isEmpty()) "" else ops.changes(session)
+                val task = ops.begin(project,session.ifEmpty { null },"prompt")
+                row = task
+                connect(model,web,cwd)
+                task.sessionId = session
+                runtime.journal.update(task)
                 guard()
-                state.update { it.copy(status="Working…") }
+                state.update { it.copy(status="Working…",selected=session,
+                    turns=it.turns + Turn(true,text) + Turn(false,"")) }
                 val result = call("session/prompt",obj("sessionId" to session,
-                    "prompt" to JSONArray().put(obj("type" to "text","text" to text))))
-                val reason = result.optString("stopReason")
-                synchronized(this@AgentSupervisor) {
-                    guard()
-                    state.update { it.copy(busy=false, status=when(reason) {
-                        "end_turn" -> ""
-                        "cancelled" -> "Stopped"
-                        "max_tokens" -> "Token limit reached"
-                        else -> "Response interrupted ($reason)"
-                    }) }
+                    "prompt" to JSONArray().put(obj("type" to "text","text" to prefix+text))),task.taskId)
+                guard()
+                outcome = when(result.optString("stopReason")) {
+                    "end_turn" -> "Completed"
+                    "cancelled" -> "Stopped"
+                    "max_tokens" -> "Token limit reached"
+                    else -> "Interrupted"
                 }
             } catch (e: Exception) {
-                val msg = if (state.value.stopping) "Task stopped. Session closed."
-                    else "Session interrupted. " + (e.message ?: "Could not start Qwen Code").take(300)
-                close(msg)
+                message = if (state.value.stopping) "Stopped" else
+                    (e.message ?: "Session interrupted").take(300) +
+                    if (restoring) ". Start a new chat with a summary and verify files." else ""
+            } finally {
+                val p = child
+                state.update { it.copy(stopping=true,status="Stopping…",approval=null) }
+                if (p != null) {
+                    runCatching { p.outputStream.close() }
+                    if (!p.waitFor(5,TimeUnit.SECONDS)) p.destroyForcibly()
+                    if (p.waitFor() != 73) {
+                        ready = false
+                        message = "Process status unknown. Reboot before writing."
+                    }
+                }
+                child = null
+                out = null
+                inbox = null
+                restoring = false
+                models.relinquish()
+                if (ready && row != null) {
+                    try {
+                        message = message.ifBlank { outcome } + " " + ops.finish(row,outcome)
+                    } catch (e: Exception) {
+                        ready = false
+                        message = "Cannot verify changes. " + e.message
+                    }
+                }
+                if (ready && acquired) files.release()
+                state.update { it.copy(busy=false,stopping=false,connected=false,status=message,selected=session) }
             }
         }
     }
@@ -70,10 +139,12 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         if (state.value.stopping) throw CancellationException("Stopping")
     }
 
-    private suspend fun connect(model: LlamaEngine.Session, web: Boolean) {
+    private suspend fun connect(model: LlamaEngine.Session, web: Boolean, cwd: String) {
         guard()
-        val p = runtime.start(model, web)
+        val p = runtime.start(model, web, cwd)
         child = p
+        p.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
+        p.outputStream.flush()
         scope.launch { runCatching {
             p.errorStream.use { stream ->
                 val buffer = ByteArray(8192)
@@ -83,14 +154,22 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         inbox = p.inputStream.bufferedReader()
         out = p.outputStream.bufferedWriter()
         guard()
-        val timeout = scope.launch { delay(120_000); if (session.isEmpty() && child === p) p.destroyForcibly() }
+        val timeout = scope.launch { delay(120_000); if (child === p && !state.value.connected) p.destroyForcibly() }
         try {
             val init = call("initialize",obj("protocolVersion" to 1,
-                "clientCapabilities" to JSONObject(),
+                "clientCapabilities" to obj("fs" to obj("readTextFile" to false,"writeTextFile" to true)),
                 "clientInfo" to obj("name" to "local-agent","version" to "0.2.0")))
             check(init.getInt("protocolVersion")==1) { "Incompatible ACP version" }
-            val created = call("session/new",obj("cwd" to "/workspace","mcpServers" to JSONArray()))
-            session = created.getString("sessionId")
+            val params = obj("cwd" to cwd,"mcpServers" to JSONArray())
+            if (session.isEmpty()) {
+                session = call("session/new", params).getString("sessionId")
+            } else {
+                restoring = true
+                check(init.getJSONObject("agentCapabilities").optBoolean("loadSession")) { "Restore unsupported" }
+                state.update { it.copy(turns=emptyList()) }
+                call("session/load",params.put("sessionId",session))
+                restoring = false
+            }
             state.update { it.copy(connected=true) }
         } finally { timeout.cancel() }
     }
@@ -103,7 +182,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         stream.flush()
     }
 
-    private suspend fun call(method: String, params: JSONObject): JSONObject {
+    private suspend fun call(method: String, params: JSONObject, taskId: String? = null): JSONObject {
         guard()
         val id = ++sequence
         write(obj("id" to id,"method" to method,"params" to params))
@@ -123,7 +202,18 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 event(payload.getJSONObject("update"))
             } else if (packet.has("id") && action.isNotEmpty()) {
                 val requestId = packet.get("id")
-                if (action=="session/request_permission" && session.isNotBlank() && payload.optString("sessionId")==session) {
+                if (action=="fs/write_text_file" && taskId != null && session.isNotBlank() &&
+                    payload.optString("sessionId")==session) {
+                    guard()
+                    val response = try {
+                        files.writeAcp(taskId,payload)
+                        obj("id" to requestId,"result" to JSONObject())
+                    } catch (e: Exception) {
+                        obj("id" to requestId,"error" to obj("code" to -32000,
+                            "message" to "Write refused. Re-read the UTF-8 file and check path, version and storage."))
+                    }
+                    write(response)
+                } else if (action=="session/request_permission" && session.isNotBlank() && payload.optString("sessionId")==session) {
                     val response = permission(payload)
                     write(obj("id" to requestId,"result" to obj("outcome" to response)))
                 } else {
@@ -135,12 +225,14 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
 
     private fun event(update: JSONObject) {
         when (update.optString("sessionUpdate")) {
-            "agent_message_chunk" -> {
+            "agent_message_chunk", "user_message_chunk" -> {
+                val user = update.optString("sessionUpdate") == "user_message_chunk"
                 val content = update.optJSONObject("content") ?: return
                 if (content.optString("type")!="text") return
                 val delta = content.optString("text")
                 state.update { s ->
-                    val last = s.turns.last()
+                    val last = s.turns.lastOrNull()
+                    if (last == null || last.user != user) return@update s.copy(turns=s.turns + Turn(user,delta))
                     s.copy(turns=s.turns.dropLast(1) + last.copy(text=last.text+delta), status="Responding…")
                 }
             }
@@ -178,30 +270,13 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 if (child === p) write(obj("method" to "session/cancel","params" to obj("sessionId" to session)))
             }
         }
-        scope.launch { delay(1500); if (child === p) p.destroyForcibly() }
-    }
-
-    @Synchronized fun newChat() {
-        if (state.value.busy || state.value.stopping) return
-        state.update { it.copy(busy=true,stopping=true,status="Closing session…") }
-        scope.launch { close("", true) }
-    }
-
-    private fun close(message: String, clear: Boolean = false) {
-        val p = child
-        if (p != null) {
-            p.destroy()
-            if (!p.waitFor(2,TimeUnit.SECONDS)) p.destroyForcibly()
-            p.waitFor()
-        }
-        synchronized(this) {
-            child = null
-            out = null
-            inbox = null
-            session = ""
-            if (leased) models.relinquish()
-            leased = false
-            state.value = Conversation(turns=if (clear) emptyList() else state.value.turns, status=message)
+        scope.launch {
+            delay(1500)
+            if (child === p) runCatching { p.outputStream.close() }
+            delay(5000)
+            if (child === p && p.isAlive) p.destroyForcibly()
         }
     }
+
+    fun newChat() = select(null,"")
 }

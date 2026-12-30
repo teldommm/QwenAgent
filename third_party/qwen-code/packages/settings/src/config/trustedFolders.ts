@@ -121,6 +121,7 @@ export class LoadedTrustedFolders {
    * @returns
    */
   isPathTrusted(location: string): boolean | undefined {
+    if (Reflect.get(globalThis, '__localAgentAndroid')) return location === process.cwd();
     return resolveTrustDecision(
       buildTrustPrecedenceRules(this.rules),
       getPathComparisonVariants(location),
@@ -323,6 +324,7 @@ function writeTrustedFolders(
 
 /** Is folder trust feature enabled per the current applied settings */
 export function isFolderTrustEnabled(settings: Settings): boolean {
+  if (Reflect.get(globalThis, '__localAgentAndroid')) return true;
   const folderTrustSetting = settings.security?.folderTrust?.enabled ?? false;
   return folderTrustSetting;
 }
@@ -445,6 +447,16 @@ export function getWorkspaceTrustStatus(
   workspaceCwd: string,
   trustConfig?: Record<string, TrustLevel>,
 ): WorkspaceTrustStatus {
+  if (Reflect.get(globalThis, '__localAgentAndroid')) {
+    return {
+      v: 1, workspaceCwd, folderTrustEnabled: true,
+      effective: {
+        state: workspaceCwd === process.cwd() ? 'trusted' : 'untrusted',
+        source: 'ide',
+      },
+      explicitTrustLevel: null, requiresDaemonRestartForChanges: true,
+    };
+  }
   if (!isFolderTrustEnabled(settings)) {
     return {
       v: 1,
