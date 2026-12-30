@@ -513,6 +513,11 @@ androidComponents.onVariants { variant ->
         val cache = gradle.gradleUserHomeDir.resolve("caches/mobi-linux-shell")
         inputs.files(dir.resolve("prepare.py"), dir.resolve("dependencies.py"), dir.resolve("replace.h"), dir.resolve("launch.c"))
         inputs.files(dir.resolve("image.py"), dir.resolve("Agent.Dockerfile"), dir.resolve("bridge.mjs"))
+        val vendorSources = rootProject.file("../../third_party")
+        inputs.files(fileTree(vendorSources) {
+            include("qwen-code/**", "proot/src/**", "proot/COPYING", "talloc/talloc.c", "talloc/talloc.h", "talloc/LICENSE")
+            exclude("**/node_modules/**")
+        })
         inputs.property("ndkVersion", MOBI_NDK_VERSION)
         commandLine(
             "python3", dir.resolve("prepare.py"),

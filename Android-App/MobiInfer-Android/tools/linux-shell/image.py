@@ -1,12 +1,22 @@
 """Generate an indexed offline image. Docker only runs on the build host."""
-import base64, hashlib, io, os, shutil, subprocess, tarfile, tempfile, urllib.request
+import hashlib, io, os, shutil, subprocess, tarfile, tempfile
 from pathlib import Path
 from prepare import valid_path, write_index, source_manifest
 
 VERSION = "0.35.0"
-URL = f"https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-{VERSION}.tgz"
-SHA512 = "KJPGz1pkgW5oM9O63LhoRGdRQtNxJR04hnJP3NZKzP083iJals0P+m3sjVleTAa7DLE4kCCqLDbcV9cMjaUgkA=="
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parent
+QWEN = HERE.parents[3] / "third_party/qwen-code"
+
+def source_digest():
+    h = hashlib.sha256()
+    for path in sorted(QWEN.rglob("*")):
+        if path.is_dir() or "node_modules" in path.parts: continue
+        h.update(path.relative_to(QWEN).as_posix().encode() + b"\0")
+        if path.is_symlink():
+            h.update(os.readlink(path).encode())
+        else:
+            h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
 
 def normalize(src, dest):
     # Docker's tar can contain hard links, absolute symlinks and omitted parents.
@@ -46,7 +56,8 @@ def normalize(src, dest):
 
 def build(alpine, assets, cache, offline):
     inputs = [alpine, HERE/'Agent.Dockerfile', HERE/'bridge.mjs', Path(__file__)]
-    key = hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest()
+    revision = source_digest()
+    key = hashlib.sha256(revision.encode() + b''.join(p.read_bytes() for p in inputs)).hexdigest()
     cached = cache / ('agent-'+key+'.bin')
     marker = cached.with_suffix('.sha256')
     def digest(p):
@@ -63,12 +74,8 @@ def build(alpine, assets, cache, offline):
             shutil.copyfile(alpine, ctx/'alpine.tar.gz')
             shutil.copyfile(HERE/'bridge.mjs', ctx/'bridge.mjs')
             shutil.copyfile(HERE/'Agent.Dockerfile', ctx/'Dockerfile')
-            with urllib.request.urlopen(URL, timeout=180) as response:
-                payload = response.read()
-            if hashlib.sha512(payload).digest()!=base64.b64decode(SHA512):
-                raise ValueError('Qwen Code archive integrity mismatch')
-            (ctx/'qwen.tgz').write_bytes(payload)
             subprocess.run(['docker','buildx','build','--platform','linux/arm64',
+                '--build-context','qwen_src='+str(QWEN),
                 '--output','type=tar,dest='+str(work/'root.tar'),str(ctx)],check=True)
             normalize(work/'root.tar',work/'image.bin')
             os.replace(work/'image.bin',cached)
@@ -78,4 +85,4 @@ def build(alpine, assets, cache, offline):
     write_index(dest,assets/'image.tsv')
     sha = digest(dest)
     (assets/'image.properties').write_text(f'version=alpine-agent-{sha[:20]}\nsha256={sha}\n')
-    (assets/'sources.txt').write_text(source_manifest(dest)+f'\nQwen Code {VERSION} Apache-2.0 {URL} sha512-{SHA512}\n',encoding='utf8')
+    (assets/'sources.txt').write_text(source_manifest(dest)+f'\nQwen Code {VERSION} Apache-2.0 third_party/qwen-code source digest {revision}\n',encoding='utf8')

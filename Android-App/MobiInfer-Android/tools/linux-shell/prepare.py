@@ -10,7 +10,6 @@ import struct
 import subprocess
 import tarfile
 import tempfile
-import zipfile
 from pathlib import Path
 
 from dependencies import ALPINE, ARCHIVES, PROOT, TALLOC, fetch, mirrors
@@ -105,20 +104,12 @@ def write_metadata(archive, assets):
 def native(ndk, scratch, archives, assets, output):
     (bin_dir,) = (ndk / "toolchains/llvm/prebuilt").glob("*/bin")
     sources = scratch / "src"
-    with zipfile.ZipFile(archives["proot"]) as src:
-        prefix = f"proot-{PROOT}/"
-        for name in src.namelist():
-            if name.startswith(prefix + "src/") and not name.endswith("/"):
-                dest = scratch / valid_path(name[len(prefix) :])
-                dest.parent.mkdir(exist_ok=True, parents=True)
-                dest.write_bytes(src.read(name))
-        (assets / "PRoot-COPYING.txt").write_bytes(src.read(prefix + "COPYING"))
-    with tarfile.open(archives["talloc"], "r:gz") as src:
-        for name in ("talloc.c", "talloc.h", "LICENSE"):
-            dest = (
-                assets / "talloc-LICENSE.txt" if name == "LICENSE" else scratch / name
-            )
-            dest.write_bytes(src.extractfile(f"talloc-{TALLOC}/{name}").read())
+    vendor = Path(__file__).resolve().parents[4] / "third_party"
+    shutil.copytree(vendor / "proot/src", sources)
+    shutil.copyfile(vendor / "proot/COPYING", assets / "PRoot-COPYING.txt")
+    for name in ("talloc.c", "talloc.h"):
+        shutil.copyfile(vendor / "talloc" / name, scratch / name)
+    shutil.copyfile(vendor / "talloc/LICENSE", assets / "talloc-LICENSE.txt")
     (scratch / "build.h").write_text(
         f'#define VERSION "{PROOT}"\n#define HAVE_PROCESS_VM 1\n#define HAVE_SECCOMP_FILTER 1\n'
     )
@@ -248,7 +239,7 @@ def main():
         (args.test_assets / "test-alpine.tar.gz").unlink(missing_ok=True)
         shutil.copyfile(image, args.test_assets / "test-alpine.bin")
         return
-    archives = {name: fetch(name, args.cache, args.offline) for name in ARCHIVES}
+    archives = {name: fetch(name, args.cache, args.offline) for name in ("alpine",)}
     if args.fetch_only:
         return
     assets = args.assets / "linux-shell"

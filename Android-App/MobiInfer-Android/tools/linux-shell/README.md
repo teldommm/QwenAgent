@@ -1,6 +1,6 @@
 # Среда Local Agent
 
-Gradle вызывает prepare.py для сборки нативных launcher, PRoot и loader из исходников через NDK. Скрипт image.py использует проверенный Alpine minirootfs aarch64 и дистрибутив Qwen Code из npm. Docker Buildx запускает Agent.Dockerfile для linux/arm64. На хосте x86_64 нужна поддержка запуска ARM64 через эмуляцию. На телефоне Docker не используется.
+Gradle вызывает prepare.py для сборки нативных launcher, PRoot и loader из исходников через NDK. Скрипт image.py использует проверенный Alpine minirootfs aarch64 и локальные исходники Qwen Code, PRoot и talloc из third_party. Docker Buildx запускает Agent.Dockerfile для linux/arm64. На хосте x86_64 нужна поддержка запуска ARM64 через эмуляцию. На телефоне Docker не используется.
 
 Gradle хранит подготовленный образ в caches/mobi-linux-shell. После изменения Dockerfile или bridge.mjs меняется ключ кэша. Загруженные при сборке пакеты apk берутся из репозиториев Alpine 3.25. Их версии зависят от состояния зеркала при первой подготовке. Состав находится в /opt/runtime/packages.txt. Сведения о происхождении и лицензиях компонентов располагаются в assets/linux-shell/sources.txt и файлах соответствующих пакетов. Перед публичным распространением подготовьте соответствующие исходники и уведомления для фактических версий поставляемых компонентов.
 

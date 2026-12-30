@@ -18,7 +18,7 @@
 
 Распакуйте содержимое архива в корень пустого репозитория. Сохраните все каталоги вместе с файлами .gitignore. Для первой загрузки удобнее Git или GitHub Desktop из-за количества файлов. Секреты подписи и веса модели в репозиторий не входят.
 
-Откройте Android-App/MobiInfer-Android в Android Studio. CMake обращается к корню репозитория, поэтому нельзя переносить только Android-App. Нужны JDK 17 или 21, SDK 36.1, NDK 27.0.12077973, CMake 4.1.2, ANDROID_HOME и Qualcomm Hexagon SDK с HEXAGON_SDK_ROOT и HEXAGON_TOOLS_ROOT. См. Android-App/HEXAGON_RUNTIME.md для сведений о среде исходного проекта. Минимальная версия Android повышена до 8.0 (API 26) из-за PRoot и файлового API установщика. На компьютере сборки дополнительно нужны Python 3.10+, Docker с Buildx и поддержкой выполнения linux/arm64. Первая сборка требует сети для загрузки зависимостей Gradle, KleidiAI, исходников PRoot и talloc, Alpine, пакетов apk и Qwen Code. Подробнее в tools/linux-shell/README.md внутри Android-проекта. Сборка без Hexagon SDK не сможет активировать выбранный комплект NPU.
+Откройте Android-App/MobiInfer-Android в Android Studio. CMake обращается к корню репозитория, поэтому нельзя переносить только Android-App. Нужны JDK 17 или 21, SDK 36.1, NDK 27.0.12077973, CMake 4.1.2, ANDROID_HOME и Qualcomm Hexagon SDK с HEXAGON_SDK_ROOT и HEXAGON_TOOLS_ROOT. См. Android-App/HEXAGON_RUNTIME.md для сведений о среде исходного проекта. Минимальная версия Android повышена до 8.0 (API 26) из-за PRoot и файлового API установщика. На компьютере сборки дополнительно нужны Python 3.10+, Docker с Buildx и поддержкой выполнения linux/arm64. Первая сборка требует сети для загрузки зависимостей Gradle, KleidiAI, Alpine, пакетов apk, контейнера Node.js и зависимостей pnpm. Подробнее в tools/linux-shell/README.md внутри Android-проекта. Сборка без Hexagon SDK не сможет активировать выбранный комплект NPU.
 
 Команда для итоговой сборки после интеграции остальных компонентов из корня репозитория на Linux или macOS
 
@@ -40,3 +40,13 @@ sh gradlew :app:assembleRelease -PenableVulkan=false
 Используйте только доверенное содержимое рабочей папки. До реализации доверия для каждого проекта этот вариант рассчитан на собственные проекты пользователя. Подтверждение действий зависит от запросов Qwen Code. Запуск программ не изолирован от данных приложения. Сетевая изоляция отсутствует. История экрана хранится в памяти, восстановление сессий и откат изменений ещё не реализованы.
 
 Остальная работа включает файловый менеджер, редактор, терминал, архив чатов, правила доверия, управление контекстом, расширенный набор офлайн-пакетов и оформление в стиле Local Dream. Текущая тема Material 3 самостоятельная. Код и ресурсы Local Dream не копировались.
+
+## Редактируемые исходники
+
+В каталоге third_party находятся обычные файлы Git. Подмодули не требуются.
+
+- [Qwen Code 0.35.0](https://github.com/QwenLM/qwen-code/tree/908bb6258c10274d065f6f9371fbfec7bbbf29e2) целиком в qwen-code, включая packages/core, packages/cli, packages/harness, scripts и pnpm-lock.yaml.
+- [Termux PRoot 5.1.107.106](https://github.com/termux/proot/tree/v5.1.107.106) в proot. NDK использует proot/src.
+- [talloc 2.4.3](https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz) в talloc. NDK использует talloc.c и talloc.h.
+
+Сборка использует Docker Buildx с именованным контекстом qwen_src и Node.js 24 на архитектуре компьютера. Пакеты pnpm устанавливаются по lockfile. Из исходников собирается dist, содержимое которого копируется в /opt/qwen-code образа ARM64. Изменения исходников влияют на ключ кэша образа. Поставляемые инструменты Alpine, включая Node.js для телефона, и зависимости pnpm остаются внешними. Оригинальные лицензии сохранены внутри каталогов компонентов.
