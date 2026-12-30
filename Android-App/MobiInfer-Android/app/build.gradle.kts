@@ -93,10 +93,10 @@ android {
 
     defaultConfig {
         applicationId = "dev.localagent.core"
-        minSdk = 24
+        minSdk = 26
         targetSdk = 36
-        versionCode = 37
-        versionName = "0.5.16.1"
+        versionCode = 38
+        versionName = "0.2.0"
         ndk {
             abiFilters.add("arm64-v8a")
         }
@@ -235,6 +235,7 @@ android {
                 ))
             }
             keepDebugSymbols.add("**/libggml-htp-*.so")
+            keepDebugSymbols.addAll(listOf("**/libmobishell.so", "**/libmobilinux-*.so"))
             useLegacyPackaging = true
         }
     }
@@ -500,3 +501,29 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
 }
+abstract class PrepareLinuxShell : Exec() {
+    @get:OutputDirectory abstract val shellAssets: DirectoryProperty
+    @get:OutputDirectory abstract val shellLibraries: DirectoryProperty
+}
+androidComponents.onVariants { variant ->
+    val buildShell = tasks.register<PrepareLinuxShell>("prepare${variant.name.replaceFirstChar { it.uppercase() }}LinuxShell") {
+        group = "native"
+        description = "Build arm64 PRoot and package offline Alpine and Qwen Code"
+        val dir = rootProject.file("tools/linux-shell")
+        val cache = gradle.gradleUserHomeDir.resolve("caches/mobi-linux-shell")
+        inputs.files(dir.resolve("prepare.py"), dir.resolve("dependencies.py"), dir.resolve("replace.h"), dir.resolve("launch.c"))
+        inputs.files(dir.resolve("image.py"), dir.resolve("Agent.Dockerfile"), dir.resolve("bridge.mjs"))
+        inputs.property("ndkVersion", MOBI_NDK_VERSION)
+        commandLine(
+            "python3", dir.resolve("prepare.py"),
+            "--ndk", "$sdkRoot/ndk/$MOBI_NDK_VERSION", "--cache", cache,
+        )
+        if (gradle.startParameter.isOffline) args("--offline")
+        doFirst {
+            args("--assets", shellAssets.get().asFile, "--libs", shellLibraries.get().asFile)
+        }
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(buildShell, PrepareLinuxShell::shellAssets)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildShell, PrepareLinuxShell::shellLibraries)
+}
+android { androidResources { noCompress.add("bin") } }

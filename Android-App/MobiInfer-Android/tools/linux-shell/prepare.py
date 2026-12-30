@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Local Agent fork. Include the offline Alpine and Qwen Code image in release assets.
 """Build the native launcher and index the optional arm64 Alpine image."""
 
 import argparse
@@ -260,7 +261,8 @@ def main():
     # The signed APK only carries the index and checksums. Remove stale outputs on upgrade.
     for name in ("rootfs.zip", "version.txt"):
         (assets / name).unlink(missing_ok=True)
-    write_metadata(archives["alpine"], assets)
+    from image import build
+    build(archives["alpine"], assets, args.cache.resolve(), args.offline)
 
 
 if __name__ == "__main__":

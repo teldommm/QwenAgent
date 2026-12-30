@@ -23,18 +23,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val store = (application as LocalAgent).models
+        val agent = (application as LocalAgent).agent
         setContent {
             val scheme = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFBFC2FF))
                 else lightColorScheme(primary = Color(0xFF50559A))
             MaterialTheme(colorScheme = scheme) {
-                Surface(Modifier.fillMaxSize()) { ModelsScreen(store) }
+                LocalApp(store, agent)
             }
         }
     }
 }
 
 @Composable
-private fun ModelsScreen(store: ModelStore) {
+internal fun ModelsScreen(store: ModelStore, locked: Boolean) {
     val state by store.updates.collectAsStateWithLifecycle()
     var confirm by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
@@ -65,7 +66,8 @@ private fun ModelsScreen(store: ModelStore) {
                     }
                     Phase.ACTIVE -> {
                         Text("Модель загружена", color = MaterialTheme.colorScheme.primary)
-                        OutlinedButton(store::release) { Text("Выгрузить из памяти") }
+                        if (locked) Text("Завершите сеанс в разделе «Агент», чтобы выгрузить модель.")
+                        OutlinedButton(store::release, enabled = !locked) { Text("Выгрузить из памяти") }
                     }
                 }
             }

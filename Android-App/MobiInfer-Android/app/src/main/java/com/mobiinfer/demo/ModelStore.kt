@@ -13,6 +13,7 @@ internal data class ModelState(val phase: Phase, val message: String = "")
 // Process-scoped owner. The UI can be recreated while a large import is in progress.
 internal class LocalAgent : Application() {
     val models by lazy { ModelStore(this) }
+    val agent by lazy { AgentSupervisor(AgentRuntime(this), models) }
 }
 
 internal class ModelStore(private val app: Application) {
@@ -37,8 +38,19 @@ internal class ModelStore(private val app: Application) {
         }
     }
 
+    private var leased = false
+    @Synchronized fun acquire(): LlamaEngine.Session? {
+        if (leased || state.value.phase != Phase.ACTIVE) return null
+        val current = session ?: return null
+        leased = true
+        return current
+    }
+    @Synchronized fun relinquish() { leased = false }
+
+    @Synchronized
     private fun launch(from: Phase, title: String, action: () -> Unit) {
         val old = state.value
+        if (leased) return
         if (old.phase != from || !state.compareAndSet(old, ModelState(Phase.BUSY, title))) return
         worker.execute {
             try {

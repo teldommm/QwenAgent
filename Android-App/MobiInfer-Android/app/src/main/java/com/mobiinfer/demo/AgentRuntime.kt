@@ -1,0 +1,87 @@
+package com.mobiinfer.demo
+
+import android.app.Application
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.Properties
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
+
+internal class AgentRuntime(private val app: Application) {
+    // PR_SET_PDEATHSIG follows the spawning thread. Keep it alive for all processes.
+    private val launcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val base = app.noBackupFilesDir.resolve("linux").toPath()
+    private val image get() = app.assets.open("linux-shell/image.bin")
+
+    private suspend fun install(): File {
+        val props = Properties()
+        app.assets.open("linux-shell/image.properties").use { props.load(it) }
+        val version = props.getProperty("version")
+        require(version.matches(Regex("alpine-agent-[a-f0-9]{20}")))
+        val root = base.resolve(version)
+        for (dir in listOf("tmp","home","work","work/projects","work/shared","work/artifacts","work/downloads"))
+            Files.createDirectories(base.resolve(dir))
+        if (!LinuxRootfs.complete(root)) {
+            val sha = MessageDigest.getInstance("SHA-256")
+            image.use { stream ->
+                val buf = ByteArray(256*1024)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    sha.update(buf,0,n)
+                }
+            }
+            check(sha.digest().joinToString("") { "%02x".format(it) } == props.getProperty("sha256")) {
+                "Повреждён встроенный образ Linux"
+            }
+            app.assets.open("linux-shell/image.tsv").use { index ->
+                image.use { LinuxRootfs.install(index, it, root) }
+            }
+            LinuxRootfs.cleanupObsoleteRoots(base,version)
+        }
+        check(Files.isRegularFile(root.resolve("usr/bin/node")))
+        return root.toFile()
+    }
+
+    suspend fun start(model: LlamaEngine.Session): Process = withContext(launcher) {
+        val root = install()
+        val libs = File(app.applicationInfo.nativeLibraryDir)
+        val cmd = ProcessBuilder(
+            libs.resolve("libmobilinux-start.so").path, android.os.Process.myPid().toString(),
+            libs.resolve("libmobishell.so").path, "--kill-on-exit", "-0", "-r", root.path,
+            "-b", base.resolve("work").toString()+":/workspace",
+            "-b", base.resolve("home").toString()+":/home/agent",
+            "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom",
+            "-w", "/workspace", "/usr/bin/node", "/opt/bridge.mjs",
+            "--acp", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"
+        ).directory(base.toFile())
+        cmd.environment().apply {
+            clear()
+            put("PROOT_TMP_DIR",base.resolve("tmp").toString())
+            put("PROOT_LOADER",libs.resolve("libmobilinux-loader.so").path)
+            put("PATH","/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+            put("HOME","/home/agent")
+            put("TMPDIR","/tmp")
+            put("LANG","C.UTF-8")
+            put("TERM","dumb")
+            put("SHELL","/bin/bash")
+            put("OPENAI_BASE_URL",model.baseUrl)
+            put("OPENAI_MODEL","Qwen4-35B-A3B")
+            put("OPENAI_API_KEY","local-session")
+            put("QWEN_CODE_DISABLE_PRECONNECT","1")
+            put("NO_COLOR","1")
+            put("DO_NOT_TRACK","1")
+        }
+        val child = cmd.start()
+        try {
+            child.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
+            child.outputStream.flush()
+            child
+        } catch (e: Throwable) {
+            child.destroyForcibly()
+            throw e
+        }
+    }
+}
