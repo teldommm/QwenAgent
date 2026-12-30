@@ -100,6 +100,7 @@ function startSdkWithExplicitExporters(currentSdk: NodeSDK): void {
 export function initializeTelemetry(
   config: TelemetryRuntimeConfig,
 ): Promise<void> {
+  if (Reflect.get(globalThis, '__localAgentAndroid')) return Promise.resolve();
   const externalEnabled = config.getTelemetryEnabled();
   const localTraceDir = config.getLocalSessionTraceDir?.()?.trim();
   if (isTelemetrySdkInitialized() || (!externalEnabled && !localTraceDir)) {

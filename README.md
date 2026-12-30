@@ -1,6 +1,6 @@
 # Local Agent для Android
 
-Версия исходников 0.2.0. Основа — [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). Лицензии и уведомления о сторонних компонентах сохранены в LICENSE, THIRD_PARTY_NOTICES.md, licenses и Android-App/LICENSE.
+Версия исходников 0.3.0. Основа — [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). Лицензии и уведомления о сторонних компонентах сохранены в LICENSE, THIRD_PARTY_NOTICES.md, licenses и Android-App/LICENSE.
 
 ## Что входит
 
@@ -50,3 +50,7 @@ sh gradlew :app:assembleRelease -PenableVulkan=false
 - [talloc 2.4.3](https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz) в talloc. NDK использует talloc.c и talloc.h.
 
 Сборка использует Docker Buildx с именованным контекстом qwen_src и Node.js 24 на архитектуре компьютера. Пакеты pnpm устанавливаются по lockfile. Из исходников собирается dist, содержимое которого копируется в /opt/qwen-code образа ARM64. Изменения исходников влияют на ключ кэша образа. Поставляемые инструменты Alpine, включая Node.js для телефона, и зависимости pnpm остаются внешними. Оригинальные лицензии сохранены внутри каталогов компонентов.
+
+## Профиль Android 0.3.0
+
+Встроенный Qwen Code использует MobiInferContentGenerator и протокол Chat Completions через fetch. Для локальной генерации не нужен аккаунт OpenAI или внешний ключ. В исходниках и зависимостях Qwen Code сохранены провайдеры других платформ. Android ограничивает инструменты разрешённым списком и отключает штатную телеметрию, проверку обновлений CLI, MCP, хуки, фоновые задания и делегирование агентам. Условия сетевого доступа и ограничения описаны в [инструкции среды](Android-App/MobiInfer-Android/tools/linux-shell/README.md). Сборка и проверки на устройстве отложены до финальной интеграции.

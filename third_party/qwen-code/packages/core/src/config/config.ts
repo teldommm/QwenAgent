@@ -5100,6 +5100,8 @@ export class Config {
   }
 
   getModelContextWindowSize(): number {
+    const local = Reflect.get(globalThis, '__localAgentAndroid');
+    if (local) return local.context;
     return (
       this.getContentGeneratorConfig()?.contextWindowSize ??
       this.modelsConfig.getGenerationConfig().contextWindowSize ??

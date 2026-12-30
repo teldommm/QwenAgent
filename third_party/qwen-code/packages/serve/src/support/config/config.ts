@@ -1519,7 +1519,10 @@ export async function loadCliConfig(
   // TODO(b/343434939): This is a bit of a hack. The contextFileName should ideally be passed
   // directly to the Config constructor in core, and have core handle setMemoryFilename.
   // However, loadHierarchicalMemory is called *before* createServerConfig.
-  if (settings.context?.fileName) {
+  const mobile = Reflect.get(globalThis, '__localAgentAndroid');
+  if (mobile) {
+    setServerMemoryFilename(['AGENTS.md', 'QWEN.md']);
+  } else if (settings.context?.fileName) {
     setServerMemoryFilename(settings.context.fileName);
   } else {
     // Reset to default context filenames if not provided in settings.
@@ -2834,6 +2837,41 @@ export async function loadCliConfig(
     ]
       .filter(Boolean)
       .join('\n\n');
+  }
+
+  if (mobile) {
+    // Limit discoverable tools separately from ordinary permission decisions.
+    configParams.coreTools = [...mobile.tools];
+    configParams.toolMode = 'direct';
+    configParams.toolDiscoveryCommand = undefined;
+    configParams.toolCallCommand = undefined;
+    configParams.telemetry = undefined;
+    configParams.usageStatisticsEnabled = false;
+    configParams.modelCatalogRefreshEnabled = false;
+    configParams.mcpServers = {};
+    configParams.topTierMcpServers = undefined;
+    configParams.pendingMcpServers = undefined;
+    configParams.overrideExtensions = [];
+    configParams.disableAllHooks = true;
+    configParams.disableAllHooksLocked = true;
+    configParams.cronEnabled = false;
+    configParams.omniEnabled = false;
+    configParams.workflowsEnabled = false;
+    configParams.sessionWorkflowEnabled = false;
+    configParams.goalStagesEnabled = false;
+    configParams.enableTeamMemory = false;
+    configParams.enableTeamMemorySync = false;
+    configParams.enableManagedAutoDream = false;
+    configParams.enableManagedAutoMemory = false;
+    configParams.enableAutoSkill = false;
+    configParams.truncateToolOutputThreshold = 4096;
+    configParams.appendSystemPrompt = [
+      'You run on Android ARM64 in Alpine Linux under PRoot. Work inside /workspace.',
+      'Read AGENTS.md and QWEN.md for the selected project. Respect other projects.',
+      'Use existing local tools and small targeted reads. Avoid background jobs.',
+      'Run relevant checks when permitted. Distinguish observed results from assumptions.',
+      'Only use the listed tools. Do not start another agent or install a model.',
+    ].join(' ');
   }
 
   const config = new Config(configParams);

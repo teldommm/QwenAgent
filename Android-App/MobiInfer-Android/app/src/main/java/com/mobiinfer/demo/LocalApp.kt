@@ -20,6 +20,7 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
     val chat by agent.updates.collectAsStateWithLifecycle()
     var models by rememberSaveable { mutableStateOf(false) }
     var text by rememberSaveable { mutableStateOf("") }
+    var web by remember { mutableStateOf(false) }
     var trust by remember { mutableStateOf(false) }
     var reset by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -78,11 +79,20 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
             }
         }
     }
-    if (trust) AlertDialog(onDismissRequest={ trust=false },
+    if (trust) AlertDialog(onDismissRequest={ trust=false; web=false },
         title={Text("Начать сеанс в /workspace?")},
-        text={Text("Запускайте агент только с доверенными файлами. Qwen Code может читать и менять все проекты общей папки. Команды работают с правами приложения и могут обращаться к сети. PRoot не изолирует их от других данных приложения.")},
-        confirmButton={ TextButton({trust=false; agent.send(text); text=""}) { Text("Начать сеанс") } },
-        dismissButton={ TextButton({trust=false}) { Text("Отмена") } })
+        text={
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Используйте только доверенные проекты. Команды могут менять файлы во всей /workspace и обращаться к сети с правами приложения.")
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(checked=web, onCheckedChange={ web=it })
+                    Text("Веб-поиск и чтение страниц для этого сеанса")
+                }
+                Text("Веб-инструментам нужен доступ к сети. Запросы могут содержать данные проекта.", style=type.bodySmall)
+            }
+        },
+        confirmButton={ TextButton({trust=false; agent.send(text, web); web=false; text=""}) { Text("Начать сеанс") } },
+        dismissButton={ TextButton({trust=false; web=false}) { Text("Отмена") } })
     if (reset) AlertDialog(onDismissRequest={reset=false},title={Text("Закрыть текущий чат?")},
         text={Text("Переписка исчезнет с экрана. Файлы в /workspace сохранятся.")},
         confirmButton={ TextButton({reset=false; agent.newChat()}) { Text("Новый чат") } },

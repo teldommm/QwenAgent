@@ -6162,12 +6162,12 @@ class QwenAgent implements Agent {
         title: 'Qwen Code',
         version,
       },
-      authMethods,
+      authMethods: Reflect.get(globalThis, '__localAgentAndroid') ? [] : authMethods,
       agentCapabilities: {
         loadSession: true,
         promptCapabilities: {
-          image: true,
-          audio: true,
+          image: !Reflect.get(globalThis, '__localAgentAndroid'),
+          audio: !Reflect.get(globalThis, '__localAgentAndroid'),
           embeddedContext: true,
         },
         sessionCapabilities: {
@@ -6292,6 +6292,9 @@ class QwenAgent implements Agent {
   }
 
   async authenticate({ methodId }: AuthenticateRequest): Promise<void> {
+    if (Reflect.get(globalThis, '__localAgentAndroid')) {
+      throw new RequestError(-32601, 'Authentication is managed by Android');
+    }
     const method = z.nativeEnum(AuthType).parse(methodId);
     const enforcedAuthType = this.settings.merged.security?.auth?.enforcedType;
     if (enforcedAuthType && method !== enforcedAuthType) {
@@ -6464,6 +6467,10 @@ class QwenAgent implements Agent {
   }
 
   async newSession(params: NewSessionRequest): Promise<NewSessionResponse> {
+    if (Reflect.get(globalThis, '__localAgentAndroid') &&
+        (params.cwd !== '/workspace' || params.mcpServers?.length || this.sessions.size)) {
+      throw new RequestError(-32602, 'Expected one local workspace session');
+    }
     const { cwd, mcpServers } = params;
     const parsedAutoMem = parseAcpAutomaticMemoryRequest(
       params as Record<string, unknown>,
@@ -8170,8 +8177,17 @@ class QwenAgent implements Agent {
   }
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
-    return this.runPrompt(params);
+    if (!Reflect.get(globalThis, '__localAgentAndroid')) return this.runPrompt(params);
+    if (this.androidBusy) throw new RequestError(-32000, 'Agent already busy');
+    this.androidBusy = true;
+    try {
+      return await this.runPrompt(params);
+    } finally {
+      this.androidBusy = false;
+    }
   }
+
+  private androidBusy = false;
 
   private async runPrompt(
     params: PromptRequest,

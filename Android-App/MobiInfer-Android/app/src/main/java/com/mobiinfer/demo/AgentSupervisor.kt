@@ -30,7 +30,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
     private var sequence = 0
     private var leased = false
 
-    @Synchronized fun send(text: String) {
+    @Synchronized fun send(text: String, web: Boolean = false) {
         val old = state.value
         if (old.busy || old.stopping || text.isBlank()) return
         val model = if (!leased) models.acquire() else models.session
@@ -43,7 +43,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             turns=old.turns + Turn(true,text) + Turn(false,""))
         scope.launch {
             try {
-                if (child == null) connect(model)
+                if (child == null) connect(model, web)
                 guard()
                 state.update { it.copy(status="Выполнение…") }
                 val result = call("session/prompt",obj("sessionId" to session,
@@ -70,9 +70,9 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         if (state.value.stopping) throw CancellationException("Остановка")
     }
 
-    private suspend fun connect(model: LlamaEngine.Session) {
+    private suspend fun connect(model: LlamaEngine.Session, web: Boolean) {
         guard()
-        val p = runtime.start(model)
+        val p = runtime.start(model, web)
         child = p
         scope.launch { runCatching {
             p.errorStream.use { stream ->

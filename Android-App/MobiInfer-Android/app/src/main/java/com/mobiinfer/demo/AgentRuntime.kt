@@ -45,7 +45,7 @@ internal class AgentRuntime(private val app: Application) {
         return root.toFile()
     }
 
-    suspend fun start(model: LlamaEngine.Session): Process = withContext(launcher) {
+    suspend fun start(model: LlamaEngine.Session, web: Boolean): Process = withContext(launcher) {
         val root = install()
         val libs = File(app.applicationInfo.nativeLibraryDir)
         val cmd = ProcessBuilder(
@@ -54,7 +54,7 @@ internal class AgentRuntime(private val app: Application) {
             "-b", base.resolve("work").toString()+":/workspace",
             "-b", base.resolve("home").toString()+":/home/agent",
             "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom",
-            "-w", "/workspace", "/usr/bin/node", "/opt/bridge.mjs",
+            "-w", "/workspace", "/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
             "--acp", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"
         ).directory(base.toFile())
         cmd.environment().apply {
@@ -71,6 +71,8 @@ internal class AgentRuntime(private val app: Application) {
             put("OPENAI_MODEL","Qwen4-35B-A3B")
             put("OPENAI_API_KEY","local-session")
             put("QWEN_CODE_DISABLE_PRECONNECT","1")
+            put("QWEN_CODE_NO_RELAUNCH","1")
+            put("LOCAL_AGENT_WEB", if (web) "1" else "0")
             put("NO_COLOR","1")
             put("DO_NOT_TRACK","1")
         }

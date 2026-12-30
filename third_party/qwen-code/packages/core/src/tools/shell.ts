@@ -6831,6 +6831,10 @@ export class ShellTool extends BaseDeclarativeTool<
       return 'Command cannot be empty.';
     }
     const strippedCommand = stripShellWrapper(params.command);
+    if (Reflect.get(globalThis, '__localAgentAndroid') &&
+        (params.is_background || hasTopLevelTrailingBackgroundOperator(strippedCommand))) {
+      return 'Android requires foreground commands.';
+    }
     if (detectSelfKillCommand(params.command)) {
       return SHELL_SELF_KILL_REJECTION;
     }

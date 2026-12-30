@@ -530,6 +530,16 @@ export async function createContentGenerator(
   config: Config,
   authMode?: AuthRefreshMode,
 ): Promise<ContentGenerator> {
+  // Android supplies a fixed endpoint before loading the CLI. Never fall back
+  // to a cloud credential or a model selected by workspace configuration.
+  const local = Reflect.get(globalThis, '__localAgentAndroid');
+  if (local) {
+    if (generatorConfig.authType !== AuthType.USE_OPENAI) {
+      throw new Error('Android supports the local OpenAI chat adapter only');
+    }
+    const { MobiInferContentGenerator } = await import('./mobiInferContentGenerator.js');
+    return new MobiInferContentGenerator(local);
+  }
   const validation = validateModelConfig(generatorConfig, false);
   if (!validation.valid) {
     throw new Error(validation.errors.map((e) => e.message).join('\n'));

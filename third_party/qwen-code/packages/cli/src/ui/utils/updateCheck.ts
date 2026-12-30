@@ -428,6 +428,9 @@ export async function checkForUpdatesDetailed(
   fetchGlobalNpm = fetchGlobalNpmUpdateInfo,
   fetchAotPreview = fetchAotPreviewUpdateInfo,
 ): Promise<UpdateCheckResult> {
+  if (Reflect.get(globalThis, '__localAgentAndroid')) {
+    return { status: 'skipped', reason: 'Android APK manages updates' };
+  }
   let currentVersion: string | undefined;
   try {
     // Skip update check when running from source (development mode)

@@ -352,6 +352,8 @@ export class ToolRegistry {
     name: string,
     aliases: readonly string[] = [],
   ): boolean {
+    const mobile = Reflect.get(globalThis, '__localAgentAndroid');
+    if (mobile && !mobile.tools.includes(name)) return true;
     if (
       this.config.getSessionSourceType?.() === 'agent-host' &&
       !AGENT_HOST_TOOL_NAMES.includes(name)
