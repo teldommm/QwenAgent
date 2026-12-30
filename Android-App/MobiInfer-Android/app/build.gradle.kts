@@ -95,8 +95,8 @@ android {
         applicationId = "dev.localagent.core"
         minSdk = 26
         targetSdk = 36
-        versionCode = 39
-        versionName = "0.3.0"
+        versionCode = 40
+        versionName = "0.4.0"
         ndk {
             abiFilters.add("arm64-v8a")
         }
@@ -513,6 +513,7 @@ androidComponents.onVariants { variant ->
         val cache = gradle.gradleUserHomeDir.resolve("caches/mobi-linux-shell")
         inputs.files(dir.resolve("prepare.py"), dir.resolve("dependencies.py"), dir.resolve("replace.h"), dir.resolve("launch.c"))
         inputs.files(dir.resolve("image.py"), dir.resolve("Agent.Dockerfile"), dir.resolve("bridge.mjs"))
+        inputs.files(fileTree(dir.resolve("runtime")) { exclude("node_modules/**") })
         val vendorSources = rootProject.file("../../third_party")
         inputs.files(fileTree(vendorSources) {
             include("qwen-code/**", "proot/src/**", "proot/COPYING", "talloc/talloc.c", "talloc/talloc.h", "talloc/LICENSE")

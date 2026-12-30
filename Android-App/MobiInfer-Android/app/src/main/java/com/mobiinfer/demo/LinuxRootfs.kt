@@ -114,7 +114,7 @@ internal object LinuxRootfs {
 
     private suspend fun extract(rows: Sequence<String>, data: InputStream, stage: Path) {
         val links = mutableListOf<Pair<Path, Path>>()
-        var position = 0
+        var position = 0L
         val buffer = ByteArray(32 * 1024)
         for (line in rows) {
             currentCoroutineContext().ensureActive()
@@ -125,17 +125,17 @@ internal object LinuxRootfs {
             when (entry[0]) {
                 "dir" -> Files.createDirectory(file)
                 "bin", "file" -> {
-                    val offset = entry[2].toInt()
-                    val length = entry[3].toInt()
-                    require(offset >= position && length >= 0 && offset.toLong() + length <= 1800L * 1024 * 1024)
+                    val offset = entry[2].toLong()
+                    val length = entry[3].toLong()
+                    require(offset >= position && length >= 0 && length <= Long.MAX_VALUE - offset)
                     while (position < offset) {
-                        val skipped = data.skip((offset - position).toLong()).toInt()
+                        val skipped = data.skip(offset - position)
                         if (skipped <= 0) throw EOFException()
                         position += skipped
                     }
                     Files.newOutputStream(file, java.nio.file.StandardOpenOption.CREATE_NEW).use { out ->
                         while (position < offset + length) {
-                            val count = data.read(buffer, 0, minOf(buffer.size, offset + length - position))
+                            val count = data.read(buffer, 0, minOf(buffer.size.toLong(), offset + length - position).toInt())
                             if (count <= 0) throw EOFException()
                             out.write(buffer, 0, count)
                             position += count

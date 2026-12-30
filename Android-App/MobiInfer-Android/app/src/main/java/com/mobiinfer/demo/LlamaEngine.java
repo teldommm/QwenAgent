@@ -34,11 +34,11 @@ final class LlamaEngine {
     private void requireNpu() {
         String backend = nativeGetActiveBackend();
         if (!"NPU_HEXAGON".equals(backend))
-            throw new IllegalStateException("Нужен Hexagon NPU. Доступен " + backend);
+            throw new IllegalStateException("Hexagon NPU required. Available backend: " + backend);
     }
 
     Session start(Context app, File root) {
-        if (loaded) throw new IllegalStateException("Модель уже загружена");
+        if (loaded) throw new IllegalStateException("Model already loaded");
         if (!initialized) {
             System.loadLibrary("mobiinfer");
             LlamaEngineKt.nativeSetFilesDir(app.getFilesDir().getPath());
@@ -56,7 +56,7 @@ final class LlamaEngine {
             new SecureRandom().nextBytes(random);
             String key = Base64.encodeToString(random, Base64.NO_WRAP | Base64.URL_SAFE);
             int port = startLocalApiWithHostNative("127.0.0.1", 8080, key);
-            if (port <= 0) throw new IllegalStateException("Ошибка API " + port);
+            if (port <= 0) throw new IllegalStateException("API error " + port);
             return new Session(port, key);
         } catch (RuntimeException | LinkageError e) {
             stop();

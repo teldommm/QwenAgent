@@ -57,29 +57,29 @@ internal class ModelStore(private val app: Application) {
                 action()
                 state.value = ModelState(current())
             } catch (e: Exception) {
-                state.value = ModelState(current(), e.message ?: "Не удалось выполнить операцию")
+                state.value = ModelState(current(), e.message ?: "Operation failed")
             } catch (e: LinkageError) {
-                state.value = ModelState(current(), "Не удалось подключить нативную библиотеку")
+                state.value = ModelState(current(), "Could not load the native library")
             }
         }
     }
 
-    fun install(uri: Uri) = launch(Phase.EMPTY, "Чтение папки…") {
+    fun install(uri: Uri) = launch(Phase.EMPTY, "Reading folder…") {
         BundleImport(app.contentResolver, uri).install(root) {
             state.value = ModelState(Phase.BUSY, it)
         }
     }
-    fun activate() = launch(Phase.READY, "Загрузка модели…") {
+    fun activate() = launch(Phase.READY, "Loading model…") {
         session = engine.start(app, root)
     }
-    fun release() = launch(Phase.ACTIVE, "Выгрузка модели…") {
+    fun release() = launch(Phase.ACTIVE, "Unloading model…") {
         engine.stop()
         session = null
     }
-    fun delete() = launch(Phase.READY, "Удаление копии…") {
+    fun delete() = launch(Phase.READY, "Deleting local copy…") {
         val trash = File(app.filesDir, "incoming")
         BundleImport.remove(trash)
-        check(root.renameTo(trash)) { "Не удалось переместить модель" }
+        check(root.renameTo(trash)) { "Could not move model" }
         BundleImport.remove(trash)
     }
 }

@@ -1,15 +1,45 @@
-# Среда Local Agent
+# Embedded Android development environment
 
-Gradle вызывает prepare.py для сборки нативных launcher, PRoot и loader из исходников через NDK. Скрипт image.py использует проверенный Alpine minirootfs aarch64 и локальные исходники Qwen Code, PRoot и talloc из third_party. Docker Buildx запускает Agent.Dockerfile для linux/arm64. На хосте x86_64 нужна поддержка запуска ARM64 через эмуляцию. На телефоне Docker не используется.
+## Packaging
 
-Gradle хранит подготовленный образ в caches/mobi-linux-shell. После изменения Dockerfile или bridge.mjs меняется ключ кэша. Загруженные при сборке пакеты apk берутся из репозиториев Alpine 3.25. Их версии зависят от состояния зеркала при первой подготовке. Состав находится в /opt/runtime/packages.txt. Сведения о происхождении и лицензиях компонентов располагаются в assets/linux-shell/sources.txt и файлах соответствующих пакетов. Перед публичным распространением подготовьте соответствующие исходники и уведомления для фактических версий поставляемых компонентов.
+Gradle runs `prepare.py` to build the ARM64 launcher, PRoot and loader with the NDK. Docker Buildx compiles Qwen Code from the local `qwen_src` context on Node.js 24 and copies the resulting distribution into the ARM64 Alpine 3.25.1 image. The build host must support execution of Linux ARM64 containers.
 
-Установщик распаковывает image.bin из APK по image.tsv в отдельный версионный каталог. Каталоги work и home принадлежат приложению и сохраняются при смене образа. Переустановка с удалением данных приложения удаляет их. Рабочая папка всех сеансов — /workspace. Домашняя папка — /home/agent.
+The image cache is under `caches/mobi-linux-shell` in the Gradle user home. Changes to Qwen Code sources, Dockerfile, bridge or runtime manifests affect its key. The first preparation needs network access. The runtime installer checks the compressed image digest and available space before extracting indexed entries into a staging directory. A new image version replaces the old root after extraction. Leave enough room for both versions during upgrades. The 128 MiB reserve is an estimate.
 
-## Профиль Android
+## Runtime inventory
 
-bridge.mjs получает ключ текущего запуска через stdin до старта ACP. В окружение передаётся только служебная строка local-session для проверки конфигурации Qwen Code. Для совместимости с разбором настроек CLI оставлен параметр --auth-type openai. На Android фабрика генерации выбирает собственный MobiInferContentGenerator до загрузки клиентов провайдеров. Прямой вызов Node.js fetch использует адрес и порт текущего сеанса MobiInfer, только POST /v1/chat/completions на 127.0.0.1. Переадресации запрещены. Облачный резервный маршрут и эмбеддинги отключены.
+| Purpose | Included tools |
+| --- | --- |
+| Shell and files | BusyBox, Bash, GNU core utilities, Git, ripgrep, fd, diff, patch |
+| Python | CPython, pip, virtualenv, pytest, Ruff, Black |
+| JavaScript | Node.js, npm, TypeScript, ESLint, Prettier |
+| Native builds | GCC, G++, musl headers, Make, CMake, Ninja |
+| Data and transfer | SQLite, jq, curl, wget, zip, unzip, tar, gzip |
+| Analysis and plotting | NumPy, pandas, Matplotlib, Pillow, SymPy |
+| HTTP and web applications | Requests, HTTPX, Beautiful Soup, lxml, Pydantic, FastAPI, Uvicorn, Flask |
+| Documents and configuration | openpyxl, python-docx, pypdf, ReportLab, PyYAML |
 
-От Qwen Code используются преобразование формата сообщений, парсер размышлений и сборка фрагментов вызовов инструментов. Потоковый клиент ожидает завершающий finish_reason и [DONE]. Перед передачей вызовов проверяются идентификаторы и JSON аргументов. Запрос ограничен десятью минутами, отмена передаётся через AbortSignal. Контекст 4096 токенов согласован с LlamaEngine.java. Лимит old space V8 составляет 768 МиБ и не ограничивает всю память процесса.
+The Python packages above include pytest. Matplotlib uses the headless Agg backend. OpenBLAS and OpenMP default to one thread. Use the system Python for bundled libraries or create a project environment with access to them.
 
-Инструменты веб-поиска и чтения страниц включаются для конкретного сеанса в диалоге запуска. Работоспособность поиска зависит от доступного провайдера и сети. При выключенных веб-инструментах общий fetch отклоняет запросы, локальная генерация сохраняет свой транспорт. Это не сетевая изоляция. Команды, другие клиенты и сокеты могут работать с сетью. PRoot не предоставляет изоляции прав. Работайте с доверенным содержимым /workspace.
+```sh
+cd /workspace/projects
+virtualenv --no-download --system-site-packages .venv
+. .venv/bin/activate
+```
+
+The Python wheel directory is `/opt/offline-packages`. For additional compatible local wheels use `python -m pip install --no-index --find-links=/workspace/downloads PACKAGE` inside a virtual environment. Alpine uses musl. Wheels built only for glibc may be incompatible. The image does not include a complete offline mirror.
+
+## Version management
+
+- `runtime/alpine.lock` pins direct aarch64 packages from the Alpine 3.25 main and community repositories. Transitive Alpine dependencies are resolved when the image is built. Mirrors can retire old revisions. Update the tracked pins together when upgrading.
+- `runtime/package-lock.json` locks ESLint and its npm dependency tree. The build uses npm ci with lifecycle scripts disabled.
+- `runtime/requirements.txt` pins the python-docx wheel by version and SHA-256. Alpine supplies lxml and typing extensions.
+- The image stores installed inventories under `/opt/runtime/packages.txt` and `/opt/runtime/python-packages.txt`. Preserve the source archives, license notices and build instructions for the actual shipped versions before public distribution.
+
+## Execution and permissions
+
+The application binds persistent private directories to `/workspace` and `/home/agent`. All chats share project files. The image also provides `/opt/skills` and `/opt/templates`. The model is loaded separately by MobiInfer.
+
+Before ACP startup, `bridge.mjs` reads a per-session bearer from stdin. The CLI uses a placeholder environment value for provider selection. The Android generator uses a dedicated fetch function restricted to POST requests to the local IPv4 loopback endpoint at `/v1/chat/completions`. Redirects are rejected. The generator expects a finish reason and a final SSE completion marker. Requests accept cancellation and have a ten-minute deadline. The V8 old-space budget is 768 MiB. It does not cap total process memory.
+
+Web search and page retrieval are optional per session and depend on network availability and provider configuration. Disabling them does not prevent sockets, external programs or other HTTP clients from accessing the network. PRoot does not sandbox commands against the Android app's own data. Only open trusted projects.

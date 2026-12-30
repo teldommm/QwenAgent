@@ -10,10 +10,18 @@ FROM scratch AS runtime
 ADD alpine.tar.gz /
 COPY --from=compiler /src/dist/ /opt/qwen-code/
 COPY bridge.mjs /opt/bridge.mjs
-RUN apk add --no-cache nodejs npm git ripgrep python3 bash coreutils diffutils patch curl ca-certificates make gcc g++ musl-dev linux-headers cmake ninja jq py3-pip && \
-    node -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)' && \
-    mkdir -p /opt/qwen-code /home/agent/.qwen /usr/local/bin /proc /sys /dev /tmp && \
+COPY runtime/ /opt/runtime/
+WORKDIR /opt/runtime
+RUN printf '%s\n' https://dl-cdn.alpinelinux.org/alpine/v3.25/main https://dl-cdn.alpinelinux.org/alpine/v3.25/community > /etc/apk/repositories && \
+    apk add --no-cache $(cat alpine.lock) && \
+    mkdir -p /opt/skills /opt/templates /opt/offline-packages /home/agent/.qwen /usr/local/bin /proc /sys /dev /tmp && \
     ln -s ../../../opt/qwen-code/cli-entry.js /usr/local/bin/qwen && \
-    mkdir -p /opt/runtime && apk info -v > /opt/runtime/packages.txt
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund --cache=/tmp/npm-cache && \
+    rm -rf /tmp/npm-cache && \
+    ln -s ../../../opt/runtime/node_modules/eslint/bin/eslint.js /usr/local/bin/eslint && \
+    python3 -m pip download --only-binary=:all: --no-cache-dir --no-deps --require-hashes -r requirements.txt -d /opt/offline-packages && \
+    python3 -m pip install --no-index --no-cache-dir --no-deps --require-hashes --no-compile \
+        --find-links=/opt/offline-packages --target="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" -r requirements.txt && \
+    apk info -v > packages.txt && python3 -m pip freeze --all > python-packages.txt
 FROM scratch
 COPY --from=runtime / /

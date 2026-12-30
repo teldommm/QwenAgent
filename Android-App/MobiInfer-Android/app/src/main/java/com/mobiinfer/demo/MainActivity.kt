@@ -45,29 +45,29 @@ internal fun ModelsScreen(store: ModelStore, locked: Boolean) {
     Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)) {
         Spacer(Modifier.height(16.dp))
-        Text("Модели", style = type.displaySmall)
+        Text("Models", style = type.displaySmall)
         Card(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Qwen4-35B-A3B", style = type.headlineSmall)
-                Text("Hexagon NPU  ·  4 096 токенов", style = type.labelLarge)
+                Text("Hexagon NPU  ·  4,096 tokens", style = type.labelLarge)
                 when (state.phase) {
                     Phase.EMPTY -> {
-                        Text("Выберите папку с каталогами models и experts-htp-tiled. Для локальной копии понадобится столько же свободного места, сколько занимает комплект.")
-                        Button({ picker.launch(null) }) { Text("Импортировать модель") }
+                        Text("Choose the folder containing models and experts-htp-tiled. Importing creates a local copy, so you need enough free space for the entire model.")
+                        Button({ picker.launch(null) }) { Text("Import model") }
                     }
                     Phase.BUSY -> {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text(state.message)
                     }
                     Phase.READY -> {
-                        Text("Модель сохранена на устройстве")
-                        Button(store::activate) { Text("Загрузить в память") }
-                        TextButton({ confirm = true }) { Text("Удалить копию") }
+                        Text("Model stored on this device")
+                        Button(store::activate) { Text("Load model") }
+                        TextButton({ confirm = true }) { Text("Delete local copy") }
                     }
                     Phase.ACTIVE -> {
-                        Text("Модель загружена", color = MaterialTheme.colorScheme.primary)
-                        if (locked) Text("Завершите сеанс в разделе «Агент», чтобы выгрузить модель.")
-                        OutlinedButton(store::release, enabled = !locked) { Text("Выгрузить из памяти") }
+                        Text("Model loaded", color = MaterialTheme.colorScheme.primary)
+                        if (locked) Text("Close the current chat in Agent before unloading the model.")
+                        OutlinedButton(store::release, enabled = !locked) { Text("Unload model") }
                     }
                 }
             }
@@ -77,9 +77,9 @@ internal fun ModelsScreen(store: ModelStore, locked: Boolean) {
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text("Удалить копию модели?") },
-        text = { Text("Файлы в исходной папке сохранятся.") },
-        confirmButton = { TextButton({ confirm = false; store.delete() }) { Text("Удалить") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("Отмена") } }
+        title = { Text("Delete local model copy?") },
+        text = { Text("Files in the original folder will stay in place.") },
+        confirmButton = { TextButton({ confirm = false; store.delete() }) { Text("Delete") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } }
     )
 }

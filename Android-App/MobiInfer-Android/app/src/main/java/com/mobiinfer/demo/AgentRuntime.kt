@@ -24,6 +24,12 @@ internal class AgentRuntime(private val app: Application) {
         for (dir in listOf("tmp","home","work","work/projects","work/shared","work/artifacts","work/downloads"))
             Files.createDirectories(base.resolve(dir))
         if (!LinuxRootfs.complete(root)) {
+            val required = props.getProperty("installedBytes").toLong() + 128L * 1024 * 1024
+            val available = base.toFile().usableSpace
+            check(available >= required) {
+                val missing = (required - available + 1048575L) / 1048576L
+                "Free at least $missing MiB to install the Linux environment."
+            }
             val sha = MessageDigest.getInstance("SHA-256")
             image.use { stream ->
                 val buf = ByteArray(256*1024)
@@ -34,7 +40,7 @@ internal class AgentRuntime(private val app: Application) {
                 }
             }
             check(sha.digest().joinToString("") { "%02x".format(it) } == props.getProperty("sha256")) {
-                "Повреждён встроенный образ Linux"
+                "The bundled Linux image is damaged"
             }
             app.assets.open("linux-shell/image.tsv").use { index ->
                 image.use { LinuxRootfs.install(index, it, root) }
@@ -63,6 +69,12 @@ internal class AgentRuntime(private val app: Application) {
             put("PROOT_LOADER",libs.resolve("libmobilinux-loader.so").path)
             put("PATH","/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
             put("HOME","/home/agent")
+            put("MPLBACKEND","Agg")
+            put("OPENBLAS_NUM_THREADS","1")
+            put("OMP_NUM_THREADS","1")
+            put("PIP_DISABLE_PIP_VERSION_CHECK","1")
+            put("PIP_FIND_LINKS","/opt/offline-packages")
+            put("NPM_CONFIG_UPDATE_NOTIFIER","false")
             put("TMPDIR","/tmp")
             put("LANG","C.UTF-8")
             put("TERM","dumb")

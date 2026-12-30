@@ -33,12 +33,12 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
             Row(Modifier.fillMaxWidth().padding(horizontal=20.dp, vertical=8.dp),
                 horizontalArrangement=Arrangement.SpaceBetween, verticalAlignment=Alignment.CenterVertically) {
                 TextButton(onClick={ models=false }) {
-                    Text("Агент", color=if (!models) colors.primary else colors.onSurfaceVariant)
+                    Text("Agent", color=if (!models) colors.primary else colors.onSurfaceVariant)
                 }
                 TextButton(onClick={ models=true }) {
-                    Text("Модели", color=if (models) colors.primary else colors.onSurfaceVariant)
+                    Text("Models", color=if (models) colors.primary else colors.onSurfaceVariant)
                 }
-                TextButton(onClick={reset=true},enabled=!chat.busy && chat.turns.isNotEmpty()) { Text("Новый чат") }
+                TextButton(onClick={reset=true},enabled=!chat.busy && chat.turns.isNotEmpty()) { Text("New chat") }
             }
             if (models) {
                 ModelsScreen(store,locked)
@@ -48,8 +48,8 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
                         verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         Text("Local Agent",style=type.displaySmall)
                         Text(if (active) "Qwen4-35B-A3B  ·  /workspace"
-                            else "Загрузите модель, чтобы начать работу с проектом.",style=type.bodyLarge)
-                        if (!active) Button({ models=true }) { Text("Открыть модели") }
+                            else "Load a model to start working on a project.",style=type.bodyLarge)
+                        if (!active) Button({ models=true }) { Text("Open models") }
                     }
                 } else {
                     LazyColumn(Modifier.weight(1f).fillMaxWidth(),state=list,
@@ -70,37 +70,37 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
                 Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(text,{text=it},Modifier.weight(1f), enabled=active && !chat.busy,
-                        placeholder={Text("Задача для агента")},maxLines=6,shape=RoundedCornerShape(24.dp))
-                    if (chat.busy) OutlinedButton(agent::stop,enabled=!chat.stopping) { Text("Стоп") }
+                        placeholder={Text("Describe your task")},maxLines=6,shape=RoundedCornerShape(24.dp))
+                    if (chat.busy) OutlinedButton(agent::stop,enabled=!chat.stopping) { Text("Stop") }
                     else Button({
                         if (chat.connected) { agent.send(text); text="" } else trust=true
-                    },enabled=active && text.isNotBlank()) { Text("Отправить") }
+                    },enabled=active && text.isNotBlank()) { Text("Send") }
                 }
             }
         }
     }
     if (trust) AlertDialog(onDismissRequest={ trust=false; web=false },
-        title={Text("Начать сеанс в /workspace?")},
+        title={Text("Start a session in /workspace?")},
         text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Используйте только доверенные проекты. Команды могут менять файлы во всей /workspace и обращаться к сети с правами приложения.")
+                Text("Only open trusted projects. Commands can change files across /workspace and use the network with the app’s permissions.")
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Checkbox(checked=web, onCheckedChange={ web=it })
-                    Text("Веб-поиск и чтение страниц для этого сеанса")
+                    Text("Enable web search and page access for this session")
                 }
-                Text("Веб-инструментам нужен доступ к сети. Запросы могут содержать данные проекта.", style=type.bodySmall)
+                Text("Web tools require a network connection. Requests may include project data.", style=type.bodySmall)
             }
         },
-        confirmButton={ TextButton({trust=false; agent.send(text, web); web=false; text=""}) { Text("Начать сеанс") } },
-        dismissButton={ TextButton({trust=false; web=false}) { Text("Отмена") } })
-    if (reset) AlertDialog(onDismissRequest={reset=false},title={Text("Закрыть текущий чат?")},
-        text={Text("Переписка исчезнет с экрана. Файлы в /workspace сохранятся.")},
-        confirmButton={ TextButton({reset=false; agent.newChat()}) { Text("Новый чат") } },
-        dismissButton={ TextButton({reset=false}) { Text("Отмена") } })
+        confirmButton={ TextButton({trust=false; agent.send(text, web); web=false; text=""}) { Text("Start session") } },
+        dismissButton={ TextButton({trust=false; web=false}) { Text("Cancel") } })
+    if (reset) AlertDialog(onDismissRequest={reset=false},title={Text("Close this chat?")},
+        text={Text("This clears the conversation from the screen. Files in /workspace will stay in place.")},
+        confirmButton={ TextButton({reset=false; agent.newChat()}) { Text("New chat") } },
+        dismissButton={ TextButton({reset=false}) { Text("Cancel") } })
     chat.approval?.let { request ->
         AlertDialog(onDismissRequest={request.answer.complete(false)},title={Text(request.title)},
             text={SelectionContainer { Text(request.detail,Modifier.verticalScroll(rememberScrollState())) }},
-            confirmButton={TextButton({request.answer.complete(true)}) {Text("Разрешить один раз")}},
-            dismissButton={TextButton({request.answer.complete(false)}) {Text("Отклонить")}})
+            confirmButton={TextButton({request.answer.complete(true)}) {Text("Allow once")}},
+            dismissButton={TextButton({request.answer.complete(false)}) {Text("Deny")}})
     }
 }

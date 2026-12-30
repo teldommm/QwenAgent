@@ -56,6 +56,8 @@ def normalize(src, dest):
 
 def build(alpine, assets, cache, offline):
     inputs = [alpine, HERE/'Agent.Dockerfile', HERE/'bridge.mjs', Path(__file__)]
+    runtime = sorted((HERE / 'runtime').glob('*'))
+    inputs.extend(p for p in runtime if p.is_file())
     revision = source_digest()
     key = hashlib.sha256(revision.encode() + b''.join(p.read_bytes() for p in inputs)).hexdigest()
     cached = cache / ('agent-'+key+'.bin')
@@ -74,6 +76,10 @@ def build(alpine, assets, cache, offline):
             shutil.copyfile(alpine, ctx/'alpine.tar.gz')
             shutil.copyfile(HERE/'bridge.mjs', ctx/'bridge.mjs')
             shutil.copyfile(HERE/'Agent.Dockerfile', ctx/'Dockerfile')
+            (ctx/'runtime').mkdir()
+            for item in runtime:
+                if item.is_file():
+                    shutil.copyfile(item,ctx/'runtime'/item.name)
             subprocess.run(['docker','buildx','build','--platform','linux/arm64',
                 '--build-context','qwen_src='+str(QWEN),
                 '--output','type=tar,dest='+str(work/'root.tar'),str(ctx)],check=True)
@@ -83,6 +89,9 @@ def build(alpine, assets, cache, offline):
     dest = assets/'image.bin'
     shutil.copyfile(cached,dest)
     write_index(dest,assets/'image.tsv')
+    # Allow space for small files and filesystem metadata during extraction.
+    with tarfile.open(dest, 'r:gz') as archive:
+        required = sum(max(4096, ((f.size+4095)//4096)*4096) for f in archive)
     sha = digest(dest)
-    (assets/'image.properties').write_text(f'version=alpine-agent-{sha[:20]}\nsha256={sha}\n')
+    (assets/'image.properties').write_text(f'version=alpine-agent-{sha[:20]}\nsha256={sha}\ninstalledBytes={required}\n')
     (assets/'sources.txt').write_text(source_manifest(dest)+f'\nQwen Code {VERSION} Apache-2.0 third_party/qwen-code source digest {revision}\n',encoding='utf8')

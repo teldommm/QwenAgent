@@ -1,56 +1,45 @@
-# Local Agent для Android
+# Local Agent for Android
 
-Версия исходников 0.3.0. Основа — [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). Лицензии и уведомления о сторонних компонентах сохранены в LICENSE, THIRD_PARTY_NOTICES.md, licenses и Android-App/LICENSE.
+Version 0.4.0 builds on [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). The project combines on-device Qwen4 inference with Qwen Code and an Alpine Linux ARM64 development environment. The Android package name is `dev.localagent.core`. The Java namespace remains unchanged for JNI compatibility.
 
-## Что входит
+## Working with the app
 
-- Нативное ядро MobiInfer, JNI, MoE, локальный сервер, поддержка сборки Hexagon.
-- Модуль приложения ARM64 и экраны «Агент» и «Модели» на Kotlin и Jetpack Compose. Имя пакета dev.localagent.core. Пространство имён JNI сохранено для совместимости с C++.
-- Один импортированный комплект и одна модель в памяти. Сервер слушает 127.0.0.1 на порту 8080 со случайным ключом на каждый запуск. Адрес и ключ хранятся в поле ModelStore.session типа LlamaEngine.Session.
-- Сборка Alpine 3.25.1 ARM64 и Qwen Code 0.35.0 в составе APK. Образ создаётся на компьютере сборки. В архиве репозитория нет готового образа или весов.
-- Node.js версии 22 или выше, npm, Git, ripgrep, Python, pip, Bash, GCC, G++, Make, CMake, Ninja, curl, jq, diff и patch из Alpine.
-- Запуск Qwen Code через PRoot, ACP по stdin/stdout, поток ответов, разрешение на одно действие, отмена и завершение сеанса. Для новой задачи в том же чате используется уже открытый сеанс.
-- Пока сеанс активен, выгрузка модели блокируется. Кнопка «Новый чат» закрывает процесс Qwen Code и очищает переписку на экране. Файлы сохраняются в общей /workspace. Отмена завершает сеанс, при необходимости принудительно.
+1. Open **Models** and choose a trusted folder containing `models/qwen4-les-hexagon.gguf` and `experts-htp-tiled/manifest.json`. The manifest must reference 40 matching `layer_NNN.bin` files. Import creates a private copy. File and header checks do not establish authenticity or weight compatibility.
+2. Load the model on a compatible Qualcomm Hexagon device. The initial configuration uses a 4,096-token context and a 10,200 MB memory budget. Standalone GGUF files and draft weights are not supported by this importer.
+3. Open **Agent** and enter a task. On the first request the app extracts the bundled Linux image. Web tools are optional for each session.
+4. Use **Stop** to interrupt a task and close its session. **New chat** closes the current agent process and clears the on-screen conversation. Files in `/workspace` stay available. Close the session before unloading the model.
 
-Удалены прежние экраны, Android-модули чата, голосовых и видеовызовов, Accessibility, обмена между устройствами, скачивания моделей, OTA, отправки отчётов и генерации изображений. Изменены AndroidManifest, Gradle и CMake. В tools оставлены server, mtmd и omni. Общие нативные зависимости, включая голосовые и мультимодальные компоненты, пока нужны для сборки исходного серверного ядра.
+Only use projects you trust. Commands can modify other projects and access the network with the app's permissions. PRoot does not isolate privileges. Web settings only govern selected agent tools.
 
-## Репозиторий
+## Building the project
 
-Распакуйте содержимое архива в корень пустого репозитория. Сохраните все каталоги вместе с файлами .gitignore. Для первой загрузки удобнее Git или GitHub Desktop из-за количества файлов. Секреты подписи и веса модели в репозиторий не входят.
+Keep the entire repository together. Open `Android-App/MobiInfer-Android` in Android Studio. CMake resolves engine sources from the repository root.
 
-Откройте Android-App/MobiInfer-Android в Android Studio. CMake обращается к корню репозитория, поэтому нельзя переносить только Android-App. Нужны JDK 17 или 21, SDK 36.1, NDK 27.0.12077973, CMake 4.1.2, ANDROID_HOME и Qualcomm Hexagon SDK с HEXAGON_SDK_ROOT и HEXAGON_TOOLS_ROOT. См. Android-App/HEXAGON_RUNTIME.md для сведений о среде исходного проекта. Минимальная версия Android повышена до 8.0 (API 26) из-за PRoot и файлового API установщика. На компьютере сборки дополнительно нужны Python 3.10+, Docker с Buildx и поддержкой выполнения linux/arm64. Первая сборка требует сети для загрузки зависимостей Gradle, KleidiAI, Alpine, пакетов apk, контейнера Node.js и зависимостей pnpm. Подробнее в tools/linux-shell/README.md внутри Android-проекта. Сборка без Hexagon SDK не сможет активировать выбранный комплект NPU.
+The build host needs JDK 17 or 21, Android SDK 36.1, NDK 27.0.12077973, CMake 4.1.2, Python 3.10+, and Docker Buildx with Linux ARM64 execution support. Configure `ANDROID_HOME`, `HEXAGON_SDK_ROOT` and `HEXAGON_TOOLS_ROOT`. See [Hexagon runtime notes](Android-App/HEXAGON_RUNTIME.md). A build without the Hexagon SDK cannot load the selected NPU model.
 
-Команда для итоговой сборки после интеграции остальных компонентов из корня репозитория на Linux или macOS
+The first build needs network access to Gradle dependencies, KleidiAI, Alpine, Node.js, npm, pnpm and PyPI. The phone receives the runtime inside the APK. Model weights are imported separately.
+
+From the repository root on Linux or macOS, the release command is
 
 ```sh
 cd Android-App/MobiInfer-Android
 sh gradlew :app:assembleRelease -PenableVulkan=false
 ```
 
-Выходной каталог — app/build/outputs/apk/release. Для установки релизный APK нужно подписать собственным ключом через Android Studio или настроить подпись в Gradle.
+Release output goes to `app/build/outputs/apk/release`. Sign it with your own Android key before installation. Keep signing credentials outside Git.
 
-## Формат импорта
+## Editable sources
 
-Выберите родительскую папку, в которой находятся models/qwen4-les-hexagon.gguf и experts-htp-tiled/manifest.json вместе с 40 файлами layer_NNN.bin, указанными в entries. Используйте один согласованный комплект Qwen4 Hexagon из доверенного источника. Приложение создаёт отдельную копию. Проверка структуры и заголовка GGUF не подтверждает подлинность и совместимость весов. Draft и произвольные одиночные GGUF пока не импортируются. Стартовые настройки — 4096 токенов и бюджет памяти 10200 МБ из исходного проекта. Их предстоит адаптировать к телефону.
+The following sources are checked into `third_party` as ordinary files.
 
-## Границы этапа
+- [Qwen Code 0.35.0](https://github.com/QwenLM/qwen-code/tree/908bb6258c10274d065f6f9371fbfec7bbbf29e2) in `qwen-code`, including the agent loop, CLI, ACP, harness, build scripts and pnpm lockfile.
+- [Termux PRoot 5.1.107.106](https://github.com/termux/proot/tree/v5.1.107.106) in `proot`. The NDK consumes `proot/src`.
+- [talloc 2.4.3](https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz) in `talloc`. The native build uses `talloc.c` and `talloc.h`.
 
-Сборка, исполнение на устройстве, работа ACP и совместимость с NPU не проверялись. Образ разворачивается при первом обращении к агенту. Версии пакетов apk, включая Node.js, пока не закреплены на уровне отдельных файлов. Если сборка выполняется без Hexagon SDK, приложение не активирует комплект Qwen4 Hexagon.
+The Android inference path uses `MobiInferContentGenerator` with Node.js fetch and a local Chat Completions endpoint. No external API key is required. Other provider implementations remain in the upstream source tree. The mobile profile limits tools and turns off CLI updates, telemetry initialization, MCP, hooks and delegation. See the [runtime guide](Android-App/MobiInfer-Android/tools/linux-shell/README.md) for package versions, networking and installation details.
 
-Используйте только доверенное содержимое рабочей папки. До реализации доверия для каждого проекта этот вариант рассчитан на собственные проекты пользователя. Подтверждение действий зависит от запросов Qwen Code. Запуск программ не изолирован от данных приложения. Сетевая изоляция отсутствует. История экрана хранится в памяти, восстановление сессий и откат изменений ещё не реализованы.
+## Development status
 
-Остальная работа включает файловый менеджер, редактор, терминал, архив чатов, правила доверия, управление контекстом, расширенный набор офлайн-пакетов и оформление в стиле Local Dream. Текущая тема Material 3 самостоятельная. Код и ресурсы Local Dream не копировались.
+Build and device validation are pending. The Compose UI currently covers Agent and Models. Workspace browsing, editing, terminal UI, persistent conversation recovery, per-project trust and version rollback remain in development. Uninstalling or clearing app data removes local copies and workspace files.
 
-## Редактируемые исходники
-
-В каталоге third_party находятся обычные файлы Git. Подмодули не требуются.
-
-- [Qwen Code 0.35.0](https://github.com/QwenLM/qwen-code/tree/908bb6258c10274d065f6f9371fbfec7bbbf29e2) целиком в qwen-code, включая packages/core, packages/cli, packages/harness, scripts и pnpm-lock.yaml.
-- [Termux PRoot 5.1.107.106](https://github.com/termux/proot/tree/v5.1.107.106) в proot. NDK использует proot/src.
-- [talloc 2.4.3](https://www.samba.org/ftp/talloc/talloc-2.4.3.tar.gz) в talloc. NDK использует talloc.c и talloc.h.
-
-Сборка использует Docker Buildx с именованным контекстом qwen_src и Node.js 24 на архитектуре компьютера. Пакеты pnpm устанавливаются по lockfile. Из исходников собирается dist, содержимое которого копируется в /opt/qwen-code образа ARM64. Изменения исходников влияют на ключ кэша образа. Поставляемые инструменты Alpine, включая Node.js для телефона, и зависимости pnpm остаются внешними. Оригинальные лицензии сохранены внутри каталогов компонентов.
-
-## Профиль Android 0.3.0
-
-Встроенный Qwen Code использует MobiInferContentGenerator и протокол Chat Completions через fetch. Для локальной генерации не нужен аккаунт OpenAI или внешний ключ. В исходниках и зависимостях Qwen Code сохранены провайдеры других платформ. Android ограничивает инструменты разрешённым списком и отключает штатную телеметрию, проверку обновлений CLI, MCP, хуки, фоновые задания и делегирование агентам. Условия сетевого доступа и ограничения описаны в [инструкции среды](Android-App/MobiInfer-Android/tools/linux-shell/README.md). Сборка и проверки на устройстве отложены до финальной интеграции.
+Licenses and attribution are in LICENSE, THIRD_PARTY_NOTICES.md, licenses, Android-App/LICENSE and the individual dependency directories.
