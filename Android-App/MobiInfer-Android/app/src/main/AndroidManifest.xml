@@ -1,0 +1,14 @@
+<!-- Local Agent fork. Minimal permissions for the loopback server and SAF. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application android:name="com.mobiinfer.demo.LocalAgent" android:allowBackup="false" android:label="Local Agent"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <uses-native-library android:name="libcdsprpc.so" android:required="false"/>
+        <activity android:name="com.mobiinfer.demo.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
