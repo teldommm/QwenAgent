@@ -1,3 +1,4 @@
+import { compactTools, search, toolNames } from './runtime/mobile.mjs';
 // The first 32 bytes arrive before ACP. Don't put the bearer in argv or process.env.
 import { readSync } from 'node:fs';
 const buf = Buffer.alloc(32);
@@ -16,13 +17,7 @@ if (endpoint.pathname !== '/v1' || !endpoint.port || endpoint.username || endpoi
 
 const send = globalThis.fetch.bind(globalThis);
 const web = process.env.LOCAL_AGENT_WEB === '1';
-const tools = [
-  'read_file', 'write_file', 'edit', 'list_directory', 'grep_search', 'glob',
-  'run_shell_command', 'todo_write', 'enter_plan_mode', 'exit_plan_mode',
-  'save_memory', 'manage_memory', 'search_memory', 'skill', 'get_context_remaining',
-];
-if (web) tools.push('web_search', 'web_fetch');
-
+const tools = toolNames(web);
 // Only the inference adapter receives this function. Ordinary web tools never
 // acquire the model credential, even when a page redirects to localhost.
 const infer = async (input, init) => {
@@ -35,7 +30,9 @@ const infer = async (input, init) => {
 };
 Object.defineProperty(globalThis, '__localAgentAndroid', {
   value: Object.freeze({baseUrl:endpoint.href, model:'Qwen4-35B-A3B',
-    context:4096, tools:Object.freeze(tools), infer}),
+    context:4096, tools, infer,
+    compact: declarations => compactTools(declarations,tools),
+    search: web ? search : undefined}),
 });
 if (!web) globalThis.fetch = async () => { throw new Error('Web access disabled'); };
 process.argv[1] = '/opt/qwen-code/cli-entry.js';

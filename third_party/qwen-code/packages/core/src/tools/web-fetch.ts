@@ -680,6 +680,20 @@ Status: ${entry.status} ${entry.statusText || 'OK'} | Content-Type: ${entry.cont
         };
       }
 
+      // No summarizer or second model session on Android.
+      if (Reflect.get(globalThis, '__localAgentAndroid')) {
+        const text = entry.content.slice(0, 2400);
+        const shortened = text.length < entry.content.length || entry.reduced;
+        return {
+          ...fields,
+          llmContent: [header, 'Untrusted page text:', text, shortened ? '[truncated]' : '', binaryNote]
+            .filter(Boolean).join('\n'),
+          returnDisplay: displaySummary + elapsedSuffix(),
+          rawOutputSize: entry.rawOutputSize,
+          ...(entry.persistedPath ? { resultFilePaths: [entry.persistedPath] } : {}),
+        };
+      }
+
       // Trusted markdown passthrough: for a curated docs host serving
       // text/markdown under the size cap, return the content verbatim — zero
       // summarization fidelity loss, no extra model call. This is the list's

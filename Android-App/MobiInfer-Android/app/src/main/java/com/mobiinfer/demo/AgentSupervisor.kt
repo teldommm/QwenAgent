@@ -13,6 +13,7 @@ internal data class Approval(val title: String, val detail: String, val answer: 
 internal data class Conversation(
     val turns: List<Turn> = emptyList(), val busy: Boolean = false,
     val project: String = "", val selected: String = "", val connected: Boolean = false, val status: String = "",
+    val plan: String = "",
     val approval: Approval? = null, val stopping: Boolean = false
 )
 
@@ -166,7 +167,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             } else {
                 restoring = true
                 check(init.getJSONObject("agentCapabilities").optBoolean("loadSession")) { "Restore unsupported" }
-                state.update { it.copy(turns=emptyList()) }
+                state.update { it.copy(turns=emptyList(),plan="") }
                 call("session/load",params.put("sessionId",session))
                 restoring = false
             }
@@ -235,6 +236,16 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                     if (last == null || last.user != user) return@update s.copy(turns=s.turns + Turn(user,delta))
                     s.copy(turns=s.turns.dropLast(1) + last.copy(text=last.text+delta), status="Responding…")
                 }
+            }
+            "plan" -> {
+                val entries = update.optJSONArray("entries") ?: return
+                val tasks = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
+                val done = tasks.count { it.optString("status") == "completed" }
+                val active = tasks.firstOrNull { it.optString("status") == "in_progress" }
+                    ?: tasks.firstOrNull { it.optString("status") == "pending" }
+                val progress = if (tasks.isEmpty()) "" else "Plan $done/${tasks.size}" +
+                    (active?.let { " · " + it.optString("content").take(160) } ?: "")
+                state.update { it.copy(plan=progress) }
             }
             "tool_call", "tool_call_update" -> state.update {
                 it.copy(status=update.optString("title").ifBlank { "Working on the project…" }.take(200))

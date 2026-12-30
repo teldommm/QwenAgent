@@ -15,12 +15,13 @@ WORKDIR /opt/runtime
 ARG PROFILE=full
 RUN printf '%s\n' https://dl-cdn.alpinelinux.org/alpine/v3.25/main https://dl-cdn.alpinelinux.org/alpine/v3.25/community > /etc/apk/repositories && \
     case "$PROFILE" in \
-      minimal) packages='bash|busybox|nodejs|git|ripgrep|python3' ;; \
-      compiler) packages='bash|busybox|nodejs|git|ripgrep|python3|gcc|musl-dev|linux-headers' ;; \
+      minimal) packages='bash|busybox|nodejs|git|ripgrep|curl|ca-certificates|python3' ;; \
+      compiler) packages='bash|busybox|nodejs|git|ripgrep|curl|ca-certificates|python3|gcc|musl-dev|linux-headers' ;; \
       full) packages='.*' ;; *) exit 2 ;; esac && \
     apk add --no-cache $(grep -E "^($packages)=" alpine.lock) && \
     mkdir -p /opt/skills /opt/templates /opt/offline-packages /home/agent/.qwen /usr/local/bin /proc /sys /dev /tmp && \
     ln -s ../../../opt/qwen-code/cli-entry.js /usr/local/bin/qwen && \
+    chmod 755 /opt/runtime/qdev && ln -s ../../../opt/runtime/qdev /usr/local/bin/qdev && \
     echo "$PROFILE" > profile && apk info -v > packages.txt
 RUN if [ "$PROFILE" = full ]; then \
     npm ci --omit=dev --ignore-scripts --no-audit --no-fund --cache=/tmp/npm-cache && \

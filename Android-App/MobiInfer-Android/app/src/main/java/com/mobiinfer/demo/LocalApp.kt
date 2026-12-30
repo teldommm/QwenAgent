@@ -75,6 +75,8 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
                     }
                     LaunchedEffect(chat.turns.size) { list.scrollToItem(chat.turns.lastIndex) }
                 }
+                if (chat.plan.isNotBlank()) Text(chat.plan,Modifier.padding(horizontal=20.dp),
+                    maxLines=2,style=type.bodySmall,color=colors.primary)
                 if (chat.status.isNotBlank()) Text(chat.status,Modifier.heightIn(max=160.dp).verticalScroll(rememberScrollState()).padding(horizontal=20.dp),style=type.bodySmall)
                 Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,
                     horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -97,9 +99,9 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor) {
                 Text("Only open trusted projects. Shell commands can change any project and access the network. Undo covers agent text edits only.")
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Checkbox(checked=web, onCheckedChange={ web=it })
-                    Text("Enable web search and page access for this session")
+                    Text("Enable search, page access and downloads for this task")
                 }
-                Text("Web tools require a network connection. Requests may include project data.", style=type.bodySmall)
+                Text("Search sends queries to DuckDuckGo. Requests may include project data.", style=type.bodySmall)
             }
         },
         confirmButton={ TextButton({trust=false; agent.send(text,web,project); web=false; text=""}) { Text("Trust and run") } },

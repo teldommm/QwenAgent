@@ -1381,6 +1381,8 @@ export class ToolRegistry {
    * - is not in the visibleTools config list.
    */
   isDeferredAndHidden(name: string): boolean {
+    // The local profile excludes tool_search. Keep allowed built-ins discoverable.
+    if (Reflect.get(globalThis, '__localAgentAndroid')?.tools.includes(name)) return false;
     const tool = this.tools.get(name);
     if (!tool) return false;
     return (

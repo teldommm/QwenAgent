@@ -36,6 +36,7 @@ export interface DashScopeWebSearchBackendConfig {
 
 export type WebSearchBackendConfig =
   | DashScopeWebSearchBackendConfig
+  | { kind: 'android'; timeoutMs: number }
   | { kind: 'qwen-subscription'; timeoutMs: number };
 
 /** One page the search produced. */

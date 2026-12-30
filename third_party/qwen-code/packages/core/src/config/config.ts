@@ -3390,7 +3390,7 @@ export class Config {
     this.bareMode = params.bareMode ?? false;
     this.safeMode = params.safeMode ?? isSafeModeEnv();
     const mode =
-      this.bareMode || this.safeMode
+      this.bareMode || this.safeMode || Reflect.get(globalThis, '__localAgentAndroid')
         ? 'direct'
         : (params.toolMode ?? (params.codeModeOnly ? 'code_mode' : 'direct'));
     this.toolMode =
@@ -10681,6 +10681,7 @@ export class Config {
    * promotes a disabled tool into existence.
    */
   isLsToolEnabled(): boolean {
+    if (Reflect.get(globalThis, '__localAgentAndroid')) return true;
     if (this.lsToolEnabled) return true;
     return (
       this.getCoreTools()?.some(
@@ -10690,6 +10691,7 @@ export class Config {
   }
 
   isTodoWriteEnabled(): boolean {
+    if (Reflect.get(globalThis, '__localAgentAndroid')) return true;
     return this.todoWriteEnabled;
   }
 

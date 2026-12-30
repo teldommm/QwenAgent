@@ -61,13 +61,30 @@ internal class AgentRuntime(private val app: Application) {
         return root.toFile()
     }
 
+    // The image has an empty resolv.conf. Use only DNS servers supplied by the
+    // current network. Never downgrade Android Private DNS to cleartext DNS.
+    private fun resolver(web: Boolean): String {
+        if (!web) return ""
+        val manager = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return ""
+        val network = manager.activeNetwork ?: return ""
+        val links = manager.getLinkProperties(network) ?: return ""
+        if (android.os.Build.VERSION.SDK_INT >= 28 && links.isPrivateDnsActive) return ""
+        return links.dnsServers.mapNotNull { it.hostAddress }.take(3)
+            .joinToString("") { "nameserver $it\n" }
+    }
+
     suspend fun start(model: LlamaEngine.Session, web: Boolean, cwd: String): Process = withContext(launcher) {
         val root = install()
+        val dns = base.resolve("resolv.conf")
+        Files.write(dns, resolver(web).toByteArray(), java.nio.file.LinkOption.NOFOLLOW_LINKS,
+            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE,
+            java.nio.file.StandardOpenOption.TRUNCATE_EXISTING)
         val libs = File(app.applicationInfo.nativeLibraryDir)
         val cmd = ProcessBuilder(
             libs.resolve("libmobilinux-start.so").path, android.os.Process.myPid().toString(),
             libs.resolve("libmobishell.so").path, "--kill-on-exit", "-0", "-r", root.path,
             "-b", base.resolve("work").toString()+":/workspace",
+            "-b", dns.toString()+":/etc/resolv.conf",
             "-b", base.resolve("home").toString()+":/home/agent",
             "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom",
             "-w", cwd, "/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
@@ -79,6 +96,8 @@ internal class AgentRuntime(private val app: Application) {
             put("PROOT_LOADER",libs.resolve("libmobilinux-loader.so").path)
             put("PATH","/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
             put("HOME","/home/agent")
+            put("GIT_TERMINAL_PROMPT","0")
+            put("GIT_PAGER","cat")
             put("MPLBACKEND","Agg")
             put("OPENBLAS_NUM_THREADS","1")
             put("OMP_NUM_THREADS","1")

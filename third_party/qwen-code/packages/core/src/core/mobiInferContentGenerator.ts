@@ -15,6 +15,8 @@ interface LocalEndpoint {
   readonly baseUrl: string;
   readonly model: string;
   readonly context: number;
+  readonly compact?: (tools: Awaited<ReturnType<typeof wire.convertLlmToolsToOpenAI>>) =>
+    Awaited<ReturnType<typeof wire.convertLlmToolsToOpenAI>>;
   // Bound in the Node bootstrap. Only this transport can supply the bearer.
   readonly infer: typeof globalThis.fetch;
 }
@@ -94,7 +96,8 @@ export class MobiInferContentGenerator implements ContentGenerator {
       ...(stream ? { toolCallParser: new StreamingToolCallParser(),
         taggedThinkingParser: new TaggedThinkingParser() } : {}),
     };
-    const tools = cfg?.tools?.length ? await wire.convertLlmToolsToOpenAI(cfg.tools) : [];
+    const declarations = cfg?.tools?.length ? await wire.convertLlmToolsToOpenAI(cfg.tools) : [];
+    const tools = this.endpoint.compact?.(declarations) ?? declarations;
     const mode = cfg?.toolConfig?.functionCallingConfig?.mode;
     const body = {
       model: context.model, stream,

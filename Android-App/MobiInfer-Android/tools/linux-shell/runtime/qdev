@@ -1,0 +1,98 @@
+#!/usr/bin/python3 -I
+"""Small foreground commands for Qwen's built-in shell. No daemon or eval."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+
+def run(*args, **kw):
+    subprocess.run(args, check=True, **kw)
+
+
+def patch(source):
+    # Use the same input for both passes. Git rejects unsafe paths by default.
+    repo = subprocess.run(["git", "rev-parse", "--show-prefix"], capture_output=True)
+    if repo.returncode == 0 and repo.stdout.strip():
+        raise ValueError("Run qdev patch from the repository root to avoid skipped paths")
+    diff = sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
+    if not diff:
+        raise ValueError("Empty patch")
+    run("git", "apply", "--check", "-", input=diff)
+    run("git", "apply", "--verbose", "-", input=diff)
+
+
+def diagnostics(files):
+    if not files:
+        run("git", "diff", "--check")
+        run("git", "diff", "--cached", "--check")
+    for item in files:
+        path = Path(item).resolve(strict=True)
+        if path.suffix == ".py":
+            compile(path.read_bytes(), str(path), "exec")
+        elif path.suffix in (".mjs", ".js", ".cjs"):
+            run("node", "--check", str(path))
+        elif path.suffix in (".sh", ".bash"):
+            run("bash", "-n", str(path))
+        else:
+            raise ValueError(f"No syntax check for {path.name}")
+    print("Checks passed")
+
+
+def download(url, name):
+    if os.environ.get("LOCAL_AGENT_WEB") != "1":
+        raise ValueError("Download disabled for this task")
+    target = urlsplit(url)
+    if target.scheme != "https" or not target.hostname or target.username is not None:
+        raise ValueError("Expected HTTPS URL without credentials")
+    if not name or Path(name).name != name or name in (".","..") or not name.isprintable():
+        raise ValueError("Expected a file name")
+    directory = Path("/workspace/downloads")
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("Expected a regular downloads directory")
+    output = directory / name
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        part = Path(tmp, "body")
+        run("curl", "-q", "--fail", "--silent", "--show-error", "--location",
+            "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5",
+            "--connect-timeout", "10", "--max-time", "90", "--output", str(part), "--", url)
+        # Publish only a complete transfer, without replacing an existing file.
+        os.link(part, output)
+    print(output)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="qdev")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("patch").add_argument("source", help="Unified diff file or - for stdin")
+    commands.add_parser("check").add_argument("files", nargs="*")
+    suites = {"python": [sys.executable, "-m", "unittest", "discover"],
+              "node": ["node", "--test"], "pytest": [sys.executable, "-m", "pytest"],
+              "npm": ["npm", "test"]}
+    commands.add_parser("test").add_argument("runner", choices=suites)
+    web = commands.add_parser("download")
+    web.add_argument("url")
+    web.add_argument("name")
+    args = parser.parse_args()
+    if args.action == "test":
+        run(*suites[args.runner])
+    elif args.action == "check":
+        diagnostics(args.files)
+    elif args.action == "patch":
+        patch(args.source)
+    else:
+        download(args.url, args.name)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode or 1)
+    except (ValueError, OSError, SyntaxError) as error:
+        sys.exit(str(error))

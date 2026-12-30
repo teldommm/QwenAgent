@@ -42,4 +42,25 @@ The application binds persistent private directories to `/workspace` and `/home/
 
 Before ACP startup, `bridge.mjs` reads a per-session bearer from stdin. The CLI uses a placeholder environment value for provider selection. The Android generator uses a dedicated fetch function restricted to POST requests to the local IPv4 loopback endpoint at `/v1/chat/completions`. Redirects are rejected. The generator expects a finish reason and a final SSE completion marker. Requests accept cancellation and have a ten-minute deadline. The V8 old-space budget is 768 MiB. It does not cap total process memory.
 
-Web search and page retrieval are optional per session and depend on network availability and provider configuration. Disabling them does not prevent sockets, external programs or other HTTP clients from accessing the network. PRoot does not sandbox commands against the Android app's own data. Only open trusted projects.
+Web tools are optional per task. DuckDuckGo receives the search terms. The HTML endpoint can throttle requests or change its result layout. Web fetch returns up to 2,400 characters of extracted text without starting a second model query. Disabling them does not prevent sockets, external programs or other HTTP clients from accessing the network. PRoot does not sandbox commands against the Android app's own data. Only open trusted projects.
+
+## Android tool profile
+
+The native registry validates arguments and applies permissions. The Android adapter shortens model-facing documentation and keeps the original parameter names, constraints and required fields. Only enabled tools are sent. The built-in file editor uses ACP and automatically keeps one undo point across chats. Direct Shell operations, including patches and downloads, bypass that undo point.
+
+| Task | Interface |
+| --- | --- |
+| Read, write and edit | `read_file`, `write_file`, `edit` |
+| Navigate | `list_directory`, `glob`, `grep_search` |
+| Execute | Foreground `run_shell_command` with Bash, Python 3 or Node.js |
+| Apply a unified diff | `qdev patch FILE` or `qdev patch -` at the project root. Runs Git's check first. |
+| Test | `qdev test python` for unittest discovery or `qdev test node` for Node's test runner. The full image also has pytest and npm. |
+| Diagnostics | `qdev check FILE...` for Python, JS or Bash. With no arguments checks staged and unstaged Git diffs for whitespace errors. |
+| Git | Standard `git clone`, `git status`, `git diff`, `git commit`, `git branch` through the same shell and permission flow |
+| Web | `web_search`, `web_fetch` and `qdev download HTTPS_URL FILENAME`. The latter publishes completed transfers in `/workspace/downloads` without replacing existing files. |
+| Planning | Native plan mode, `todo_write`, ACP progress and automatic per-file checkpoints |
+| Memory and skills | Native structured `manage_memory` and `search_memory` when available. Legacy projects can keep instructions in QWEN.md. Use `skill` with `query="select:*"` to discover skills in trusted projects or the persistent user home. |
+
+All qdev commands run via the standard shell. Test runners can execute project code. Shell exit status distinguishes a failing check from a successful one. No interactive credential prompt is available for Git.
+
+When web access is enabled, the launcher takes a DNS server list from Android's active network at task start. It never substitutes a public DNS server. With Android Private DNS active, no plaintext resolver is supplied to Alpine, so hostnames may be unavailable. A network change can require starting another task.
