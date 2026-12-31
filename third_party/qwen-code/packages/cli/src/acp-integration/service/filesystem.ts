@@ -159,7 +159,10 @@ export class AcpFileSystemService implements FileSystemService {
   async readTextFile(
     params: CoreReadTextFileRequest,
   ): Promise<ReadTextFileResponse> {
-    if (!this.capabilities.readTextFile) {
+    if (
+      !this.capabilities.readTextFile ||
+      (Reflect.get(globalThis, '__localAgentAndroid') && !params.path.startsWith('/workspace/'))
+    ) {
       return this.fallback.readTextFile(params);
     }
 

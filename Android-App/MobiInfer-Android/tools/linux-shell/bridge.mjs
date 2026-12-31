@@ -69,7 +69,7 @@ const infer = async (input, init) => {
     body:JSON.stringify(body), redirect:'error'});
 };
 Object.defineProperty(globalThis, '__localAgentAndroid', {
-  value: Object.freeze({baseUrl:endpoint.href, model,
+  value: Object.freeze({baseUrl:endpoint.href, model, trustedCwd:process.cwd(), workspace:{},
     context, maxOutputTokens, compactAt, tools, infer,
     compact: declarations => compactTools(declarations,tools),
     search: web ? search : undefined}),

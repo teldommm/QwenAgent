@@ -600,6 +600,48 @@ async function parseYargsCommand(
 export async function runCliEntry(
   rawArgv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
+  // Use the same session service as ACP, without starting a project or
+  // loading a model. A chat may outlive its working directory.
+  if (
+    rawArgv[0] === '--android-local-history' &&
+    process.env['QWEN_RUNTIME_DIR'] === '/home/agent/.qwen'
+  ) {
+    const [, action, cwd, id] = rawArgv;
+    if (
+      !cwd ||
+      !/^\/workspace(?:\/[^/]+)*$/.test(cwd) ||
+      cwd.split('/').some((part) => part === '.' || part === '..') ||
+      !id ||
+      !/^[a-f0-9-]{32,36}$/i.test(id)
+    ) {
+      throw new Error('Invalid local session');
+    }
+    const { SessionService } = await import(
+      '@qwen-code/qwen-code-core/services/sessionService.js'
+    );
+    const sessions = new SessionService(cwd);
+    if (action === 'delete') {
+      const removed = await sessions.removeSession(id);
+      if (!removed && (await sessions.getSessionLocation(id)) !== undefined) {
+        throw new Error('Session was not deleted');
+      }
+      process.stdout.write(JSON.stringify({ deleted: true }) + '\n');
+    } else if (action === 'preview') {
+      const data = await sessions.loadSession(id);
+      if (!data) throw new Error('Session unavailable');
+      const turns = data.conversation.messages.slice(-96).flatMap((record) => {
+        if (record.type !== 'user' && record.type !== 'assistant') return [];
+        const text = record.message?.parts
+          ?.filter((part) => !part.thought)
+          .map((part) => part.text ?? '')
+          .join('')
+          .slice(0, 12000);
+        return text ? [{ user: record.type === 'user', text }] : [];
+      });
+      process.stdout.write(JSON.stringify({ turns: turns.slice(-48) }) + '\n');
+    }
+    return;
+  }
   if (
     rawArgv.length === 1 &&
     rawArgv[0] === '--internal-icu-probe' &&

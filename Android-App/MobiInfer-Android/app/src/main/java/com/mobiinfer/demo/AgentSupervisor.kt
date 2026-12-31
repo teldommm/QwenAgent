@@ -18,7 +18,7 @@ internal data class Conversation(
     val plan: List<PlanStep> = emptyList(), val tools: List<ToolEvent> = emptyList(),
     val terminal: Boolean = false, val shellReady: Boolean = false,
     val approval: Approval? = null, val stopping: Boolean = false,
-    val recovery: Boolean = false
+    val recovery: Boolean = false, val resumeDraft: String? = null
 )
 
 private fun obj(vararg pairs: Pair<String,Any>): JSONObject =
@@ -58,25 +58,131 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         }
     }
 
-    fun history() = runtime.journal.history()
+    fun history() = runtime.journal.history().onEach { entry ->
+        // Older versions expired the backup without clearing the Room field.
+        if (entry.checkpoint == entry.taskId && !java.nio.file.Files.isDirectory(files.folder(entry.taskId)))
+            entry.checkpoint = null
+    }
     fun sessions() = ops.sessions()
+
+    fun dismissResume() { state.update { it.copy(resumeDraft=null) } }
 
     @Synchronized fun select(id: String?, directory: String) {
         if (!ready || state.value.busy) return
-        session = id.orEmpty()
-        state.value = Conversation(project=directory, selected=session)
+        if (id == null) {
+            session = ""
+            state.value = Conversation(project=directory)
+        } else accessHistory(id,false)
     }
 
-    @Synchronized fun undo() {
+    @Synchronized fun forget(id: String) {
+        if (ready && !state.value.busy) accessHistory(id,true)
+    }
+
+    // Only Qwen Code reads and removes transcripts. No model or second
+    // on-disk conversation archive is needed.
+    private fun accessHistory(id: String, delete: Boolean) {
+        if (!models.reserve()) return
+        val old = state.value
+        state.value = old.copy(busy=true,stopping=true,status="История Qwen Code…")
+        scope.launch {
+            var next = old
+            var acquired = false
+            var process: Process? = null
+            var dir: String? = null
+            val result = runCatching {
+                files.acquire()
+                acquired = true
+                val directory = checkNotNull(runtime.journal.latest(id)).cwd
+                dir = directory
+                val cwd = if (directory.isEmpty()) "/workspace" else "/workspace/$directory"
+                val p = runtime.start(null,false,cwd,history=id to delete)
+                process = p
+                val timeout = scope.launch { delay(30000); runCatching { p.outputStream.close() } }
+                try {
+                    val line = p.inputStream.bufferedReader().readLine()
+                    JSONObject(checkNotNull(line))
+                } finally { timeout.cancel() }
+            }
+            if (!drained(process)) {
+                ready=false
+                next=old.copy(recovery=true,status="Завершение Linux не подтверждено")
+            } else try {
+                if (delete) {
+                    check(result.getOrThrow().getBoolean("deleted"))
+                    runtime.journal.forget(id)
+                    if (session == id) { session=""; next=Conversation() }
+                    next=next.copy(status="Диалог удалён")
+                } else {
+                    val directory = checkNotNull(dir)
+                    val rows = result.getOrNull()?.optJSONArray("turns")
+                    val turns = List(rows?.length() ?: 0) { i ->
+                        checkNotNull(rows).getJSONObject(i).let { Turn(it.getBoolean("user"),it.getString("text")) }
+                    }
+                    session=id
+                    next=Conversation(project=directory,selected=id,turns=turns,status=if (rows == null)
+                        "Предпросмотр недоступен. Контекст загрузится при отправке запроса."
+                        else "Предпросмотр Qwen Code · история и план восстановятся через ACP")
+                }
+            } catch (_: Exception) {
+                next=old.copy(status="Не удалось обработать диалог")
+            }
+            if (ready && acquired) files.release()
+            if (ready) models.relinquish()
+            state.value=next
+        }
+    }
+
+    // The workspace lock is also the admission gate for SAF callbacks that
+    // arrive late, e.g. after the user has started a different operation.
+    @Synchronized fun projectAction(kind: String, action: (Workspace, () -> Unit) -> Unit) {
+        if (!ready || state.value.busy || !models.reserve()) return
+        state.update { it.copy(busy=true,status="Работа с проектом…") }
+        scope.launch {
+            var acquired = false
+            var row: TaskJournal.Entry? = null
+            var completed = false
+            var message = ""
+            try {
+                files.acquire()
+                acquired = true
+                if (kind != "export") row = ops.begin("",null,kind,::guard)
+                guard()
+                action(files,::guard)
+                completed = true
+                message = "Готово"
+            } catch (e: Exception) {
+                message = if (state.value.stopping) "Операция остановлена" else e.message ?: "Не удалось выполнить операцию"
+            } finally {
+                if (row != null) {
+                    try {
+                        message += " " + ops.finish(row,if (completed) "completed" else "interrupted")
+                    } catch (_: Exception) {
+                        ready = false
+                        message = "Не удалось проверить изменения. Проверьте историю после восстановления."
+                    }
+                }
+                if (ready && acquired) files.release()
+                if (ready) models.relinquish()
+                state.update { it.copy(busy=false,stopping=false,status=message,recovery=!ready) }
+            }
+        }
+    }
+
+    @Synchronized fun undo(id: String) {
         if (!ready || state.value.busy || !models.reserve()) return
         state.update { it.copy(busy=true,stopping=true,status="Restoring…") }
         scope.launch {
             val result = runCatching {
                 files.acquire()
-                try { ops.undo() } finally { files.release() }
+                try { ops.undo(id) } finally {
+                    if (runCatching { runtime.journal.last()?.status != "pending" }.getOrDefault(false)) files.release()
+                    else ready=false
+                }
             }
-            models.relinquish()
-            state.update { it.copy(busy=false,stopping=false,status=result.getOrElse { e -> e.message ?: "Restore failed" }) }
+            if (ready) models.relinquish()
+            state.update { it.copy(busy=false,stopping=false,recovery=!ready,
+                status=result.getOrElse { e -> e.message ?: "Restore failed" }) }
         }
     }
 
@@ -92,14 +198,16 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             var row: TaskJournal.Entry? = null
             var acquired = false
             var outcome = "interrupted"
+            var resumeDraft: String? = null
             var message = ""
             try {
                 files.acquire()
                 acquired = true
                 val cwd = files.project(project)
-                val prefix = if (session.isEmpty()) "" else ops.changes(session)
-                val task = ops.begin(project,session.ifEmpty { null },"prompt")
+                state.update { it.copy(status="Подготовка сеанса…") }
+                val task = ops.begin(project,session.ifEmpty { null },"prompt",::guard)
                 row = task
+                val prefix = if (session.isEmpty()) "" else ops.changes(session)
                 models.prepareChat(session)
                 guard()
                 connect(model,web,cwd)
@@ -120,6 +228,12 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                     else -> "Interrupted"
                 }
             } catch (e: Exception) {
+                if (restoring && !state.value.stopping) {
+                    val previous = old.turns.lastOrNull { it.user }?.text.orEmpty().take(600)
+                    val plan = old.plan.take(5).joinToString { it.title.take(100) }
+                    resumeDraft = "Сначала проверь текущее состояние файлов и не повторяй завершённые действия.\n" +
+                        "Предыдущая задача: $previous\nПлан: $plan\nНовый запрос: $text"
+                }
                 message = if (state.value.stopping) "Stopped" else
                     (e.message ?: "Session interrupted").take(300) +
                     if (restoring) ". Start a new chat with a summary and verify files." else ""
@@ -137,6 +251,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 restoring = false
                 if (ready && row != null) {
                     try {
+                        if (message == "Stopped") outcome = "Stopped"
                         message = message.ifBlank { outcome } + " " + ops.finish(row,outcome)
                     } catch (e: Exception) {
                         ready = false
@@ -148,7 +263,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 RuntimeLogBuffer.log("agent","$outcome · checkpoint=$ready")
                 if (ready) models.relinquish()
                 state.update { it.copy(busy=false,stopping=false,connected=false,status=message,
-                    selected=session,recovery=!ready) }
+                    selected=session,recovery=!ready,resumeDraft=resumeDraft) }
             }
         }
         return true
@@ -187,8 +302,8 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         val timeout = scope.launch { delay(120_000); if (child === p && !state.value.connected) p.destroyForcibly() }
         try {
             val init = call("initialize",obj("protocolVersion" to 1,
-                "clientCapabilities" to obj("fs" to obj("readTextFile" to false,"writeTextFile" to true)),
-                "clientInfo" to obj("name" to "local-agent","version" to "0.6.0")))
+                "clientCapabilities" to obj("fs" to obj("readTextFile" to true,"writeTextFile" to true)),
+                "clientInfo" to obj("name" to "local-agent","version" to "0.7.0")))
             check(init.getInt("protocolVersion")==1) { "Incompatible ACP version" }
             val params = obj("cwd" to cwd,"mcpServers" to JSONArray())
             if (session.isEmpty()) {
@@ -238,7 +353,30 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 event(payload.getJSONObject("update"))
             } else if (packet.has("id") && action.isNotEmpty()) {
                 val requestId = packet.get("id")
-                if (action=="fs/write_text_file" && taskId != null && session.isNotBlank() &&
+                if (action=="_android/prepare_shell" && taskId != null && method=="session/prompt") {
+                    guard()
+                    val response = try {
+                        state.update { it.copy(status="Проверка точки отката Shell…") }
+                        files.snapshot(taskId,::guard)
+                        guard()
+                        obj("id" to requestId,"result" to obj("ready" to true))
+                    } catch (e: Exception) {
+                        obj("id" to requestId,"error" to obj("code" to -32000,
+                            "message" to "Command refused. Workspace checkpoint unavailable."))
+                    }
+                    guard()
+                    write(response)
+                } else if (action=="fs/read_text_file" && taskId != null && session.isNotBlank() &&
+                    payload.optString("sessionId")==session) {
+                    guard()
+                    val response = try {
+                        obj("id" to requestId,"result" to files.readAcp(payload))
+                    } catch (e: Exception) {
+                        val code = if (e is java.nio.file.NoSuchFileException) -32002 else -32000
+                        obj("id" to requestId,"error" to obj("code" to code,"message" to "Cannot read workspace text"))
+                    }
+                    write(response)
+                } else if (action=="fs/write_text_file" && taskId != null && session.isNotBlank() &&
                     payload.optString("sessionId")==session) {
                     guard()
                     val response = try {
@@ -349,7 +487,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 files.acquire()
                 acquired = true
                 val cwd = files.project(directory)
-                row = ops.begin(directory, null, "terminal")
+                row = ops.begin(directory, null, "terminal",::guard)
                 guard()
                 val process = runtime.start(null, false, cwd)
                 child = process
@@ -366,6 +504,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             } catch (e: Exception) {
                 if (!state.value.stopping) message = e.message ?: "Shell interrupted"
             } finally {
+                val stopped = state.value.stopping
                 state.update { it.copy(shellReady=false, stopping=true, status="Closing Bash…") }
                 val process = child
                 if (!drained(process)) {
@@ -374,7 +513,10 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 }
                 child = null
                 if (ready && row != null) {
-                    runCatching { ops.finish(row, message) }.onFailure {
+                    runCatching {
+                        val outcome = if (stopped) "Stopped" else if (message == "Shell closed") "closed" else "interrupted"
+                        message += " " + ops.finish(row,outcome)
+                    }.onFailure {
                         ready = false
                         message = "Cannot verify shell operation. Reboot before writing."
                     }

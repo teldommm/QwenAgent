@@ -3411,6 +3411,11 @@ export async function runAcpAgent(
     });
     connection = new AgentSideConnection((conn) => {
       acpConnection = conn;
+      const mobile = Reflect.get(globalThis, '__localAgentAndroid');
+      if (mobile) {
+        mobile.workspace.beforeShell = () =>
+          conn.extMethod('_android/prepare_shell', {});
+      }
       const managedToolInvocationGuard = externalToolGuardRequired
         ? createManagedExternalToolGuard(conn, {
             externalProviderAttached: externalToolGuardProviderAttached,

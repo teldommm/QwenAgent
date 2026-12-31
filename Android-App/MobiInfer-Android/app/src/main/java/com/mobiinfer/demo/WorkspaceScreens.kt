@@ -27,7 +27,7 @@ import java.text.DateFormat
 
 @Composable
 internal fun WorkspaceScreen(agent: AgentSupervisor, chat: Conversation, editor: EditorState,
-                            undo: () -> Unit, edit: () -> Unit, select: (String?,String) -> Unit) {
+                            undo: (String) -> Unit, edit: () -> Unit, select: (String?,String) -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var entries by remember { mutableStateOf(emptyList<String>()) }
     var sessions by remember { mutableStateOf(emptyList<Pair<String,String>>()) }
@@ -37,7 +37,83 @@ internal fun WorkspaceScreen(agent: AgentSupervisor, chat: Conversation, editor:
     var importFolder by rememberSaveable { mutableStateOf("") }
     var switch by remember { mutableStateOf<Pair<String?,String>?>(null) }
     val folder = editor.folder
-    val canWrite = !chat.busy && !editor.pending
+    val canWrite = !chat.busy && !chat.recovery && !editor.pending
+    val resolver = androidx.compose.ui.platform.LocalContext.current.contentResolver
+    var importing by remember { mutableStateOf(false) }
+    var importName by rememberSaveable { mutableStateOf("") }
+    var exportPath by rememberSaveable { mutableStateOf("") }
+    var manage by remember { mutableStateOf<String?>(null) }
+    var forget by remember { mutableStateOf<String?>(null) }
+    fun receive(uri: android.net.Uri?, tree: Boolean) {
+        if (uri == null) return
+        val name = relativeName(importFolder,importName)
+        agent.projectAction("import") { files,stop ->
+            require(uri.scheme == "content")
+            files.importProject(name,stop) { transfer ->
+                if (tree) transfer.tree(resolver,uri)
+                else checkNotNull(resolver.openInputStream(uri)).use(transfer::unzip)
+            }
+        }
+    }
+    val archive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { receive(it,false) }
+    val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { receive(it,true) }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val dir = exportPath
+        if (uri != null) agent.projectAction("export") { files,stop ->
+            require(uri.scheme == "content")
+            checkNotNull(resolver.openOutputStream(uri,"wt")).use { files.exportProject(dir,it,stop) }
+        }
+    }
+    val exportTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val dir = exportPath
+        if (uri != null) agent.projectAction("export") { files,stop ->
+            files.exportTree(dir,resolver,uri,stop)
+        }
+    }
+    var exporting by remember { mutableStateOf(false) }
+    if (exporting) AlertDialog(onDismissRequest={exporting=false},title={Text("Экспорт /workspace/$folder")},
+        text={Column {
+            Text("Без ссылок, специальных файлов и папок " + Workspace.EXCLUDED.joinToString() + ". При прерывании проверьте неполную копию.")
+            TextButton({ exporting=false; exportTree.launch(null) }) { Text("В новую папку") }
+            TextButton({ exporting=false; export.launch((exportPath.substringAfterLast('/').ifEmpty { "workspace" })+".zip") }) {
+                Text("В ZIP")
+            }
+        }},confirmButton={TextButton({exporting=false}) { Text("Отмена") }})
+    if (importing) {
+        val valid = canWrite && !editor.dirty && runCatching { projectPart(importName) }.isSuccess
+        AlertDialog(onDismissRequest={importing=false},title={Text("Импорт проекта")},
+            text={ Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Новая папка в /workspace/$folder. Импорт ничего не запускает. При выборе папки исключения пропускаются. Из ZIP уберите их заранее. " + Workspace.EXCLUDED.joinToString() + ". До 128 МиБ и 10 000 записей.")
+                OutlinedTextField(importName,{importName=it},singleLine=true,label={Text("Имя новой папки")})
+                TextButton({ importing=false; tree.launch(null) },enabled=valid) { Text("Выбрать папку") }
+                TextButton({ importing=false; archive.launch(arrayOf("*/*")) },enabled=valid) { Text("Выбрать ZIP") }
+            } },confirmButton={TextButton({importing=false}) { Text("Закрыть") }})
+    }
+    manage?.let { name ->
+        var target by remember(name) { mutableStateOf(name) }
+        var deleting by remember(name) { mutableStateOf(false) }
+        if (deleting) Confirm("Удалить /workspace/$name?",Workspace.SCOPE,"Удалить",{deleting=false}) {
+            manage=null
+            agent.projectAction("delete") { files,_ -> files.relocate(name,null) }
+        } else AlertDialog(onDismissRequest={manage=null},title={Text("Перемещение и переименование")},
+            text={ Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("/workspace/$name")
+                OutlinedTextField(target,{target=it},label={Text("Новый путь от /workspace")},singleLine=true)
+                Text("Родительская папка должна существовать. Перезаписи нет.")
+                TextButton({deleting=true},enabled=canWrite) { Text("Удалить",color=MaterialTheme.colorScheme.error) }
+            } },confirmButton={ TextButton({
+                manage=null
+                val next=target
+                agent.projectAction("move") { files,_ -> files.relocate(name,next) }
+            },enabled=canWrite && target.isNotBlank() && target!=name) { Text("Переместить") } },
+            dismissButton={TextButton({manage=null}) { Text("Отмена") }})
+    }
+    forget?.let { id ->
+        Confirm("Удалить диалог ${id.take(8)}?","История и план диалога будут удалены. Проекты, журнал операций и резервные копии останутся.",
+            "Удалить",{forget=null}) { agent.forget(id) }
+    }
+
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) editor.importText(it, importFolder)
     }
@@ -65,7 +141,7 @@ internal fun WorkspaceScreen(agent: AgentSupervisor, chat: Conversation, editor:
     }
     Column(Modifier.fillMaxSize()) {
         PrimaryTabRow(tab) {
-            listOf("Files","Chats","History").forEachIndexed { index, title ->
+            listOf("Файлы","Чаты","История").forEachIndexed { index, title ->
                 Tab(tab==index,{tab=index},text={Text(title)})
             }
         }
@@ -80,10 +156,16 @@ internal fun WorkspaceScreen(agent: AgentSupervisor, chat: Conversation, editor:
                 FilledTonalButton({switch=null to folder},enabled=canWrite) { Text("New chat here") }
                 TextButton({importFolder=folder; picker.launch(arrayOf("*/*"))},enabled=canWrite) { Text("Import text") }
             }
+            Row(Modifier.padding(horizontal=16.dp)) {
+                TextButton({importFolder=folder; importName=""; importing=true},enabled=canWrite && !editor.dirty) {
+                    Text("Импорт проекта")
+                }
+                TextButton({exportPath=folder; exporting=true},
+                    enabled=canWrite && !editor.dirty) { Text("Экспорт") }
+            }
         }
-        if (tab==2) TextButton(undo, Modifier.padding(horizontal=12.dp),enabled=canWrite && !editor.dirty) {
-            Text("Undo latest agent edits")
-        }
+        if (!chat.busy && chat.status.isNotBlank()) Text(chat.status,Modifier.padding(horizontal=16.dp)
+            .heightIn(max=96.dp).verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
         if (editor.dirty) TextButton(edit,Modifier.padding(horizontal=12.dp)) { Text("Return to unsaved draft") }
         if (editor.pending) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (failure.isNotBlank() || editor.message.isNotBlank()) Text(failure.ifBlank {editor.message},
@@ -96,29 +178,41 @@ internal fun WorkspaceScreen(agent: AgentSupervisor, chat: Conversation, editor:
                     items(entries,key={it}) { item ->
                         val directory = item.endsWith('/')
                         val name = relativeName(folder,item.removeSuffix("/"))
-                        FileRow(item.removeSuffix("/"), if (directory) "Folder" else null,
-                            enabled=directory || (!editor.dirty && !editor.pending)) {
-                            if (directory) editor.navigate(name) else open(name)
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) {
+                                FileRow(item.removeSuffix("/"), if (directory) "Folder" else null,
+                                    enabled=directory || (!editor.dirty && !editor.pending)) {
+                                    if (directory) editor.navigate(name) else open(name)
+                                }
+                            }
+                            IconButton({manage=name},enabled=canWrite && !editor.dirty && item!=".git/") {
+                                Icon(Icons.Rounded.MoreVert,"Переместить или удалить")
+                            }
                         }
                     }
                 }
                 1 -> {
                     if (sessions.isEmpty()) item { Text("Saved chats will appear here.") }
                     items(sessions) { (id,dir) ->
-                        FileRow("/workspace/$dir","Resume · " + id.take(8),canWrite) { switch=id to dir }
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) {
+                                FileRow("/workspace/$dir","Resume · " + id.take(8),canWrite && !editor.dirty) { switch=id to dir }
+                            }
+                            IconButton({forget=id},enabled=canWrite) { Icon(Icons.Rounded.Delete,"Удалить чат") }
+                        }
                     }
                 }
                 2 -> {
-                    item { Text("Recent agent edits and restores. Shell changes are outside undo coverage.",
+                    item { Text("Последние изменения. Доступны три снимка для отката. " + Workspace.SCOPE,
                         style=MaterialTheme.typography.bodyMedium) }
-                    val latest = history.firstOrNull { it.checkpoint != null }?.checkpoint
                     history.forEach { row ->
-                        val backup = row.checkpoint?.takeIf { it.isNotBlank() && it == latest && it == row.taskId }
+                        val backup = row.checkpoint?.takeIf { it.isNotBlank() && it == row.taskId }
                         item {
                             Text(DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(row.started) +
-                                " · ${row.status}", Modifier.padding(top=12.dp),style=MaterialTheme.typography.labelLarge)
+                                " · ${row.result} · ${row.status}", Modifier.padding(top=12.dp),style=MaterialTheme.typography.labelLarge)
+                            if (backup != null) TextButton({undo(backup)},enabled=canWrite && !editor.dirty) { Text("Откат") }
                         }
-                        items(row.paths.lines().filter { it.isNotBlank() }) { path ->
+                        items(row.paths.orEmpty().lines().filter { it.isNotBlank() }) { path ->
                             FileRow(path,if (backup!=null) "Compare with original" else "Open current file",
                                 !editor.pending && !editor.dirty) { open(path,backup) }
                         }

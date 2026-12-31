@@ -60,7 +60,6 @@ internal class EditorState(app: Application) : AndroidViewModel(app) {
         clear()
         io({
             val doc = files.read(name)
-            if (checkpoint != null) require(doc.version != null) { "File no longer exists" }
             doc to checkpoint?.let { files.originalText(it,name) }
         }) { (doc, old) ->
             path=name

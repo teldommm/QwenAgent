@@ -46,7 +46,7 @@ Web tools are optional per task. DuckDuckGo receives the search terms. The HTML 
 
 ## Android tool profile
 
-The native registry validates arguments and applies permissions. The Android adapter shortens model-facing documentation and keeps the original parameter names, constraints and required fields. Only enabled tools are sent. The built-in file editor uses ACP and automatically keeps one undo point across chats. Direct Shell operations, including patches and downloads, bypass that undo point.
+The native registry validates arguments and applies permissions. The Android adapter shortens model-facing documentation and keeps the original parameter names, constraints and required fields. Only enabled tools are sent. The built-in editor uses ACP read and write callbacks. Android saves the first version of each ACP-edited file. Shell execution awaits a successful incremental checkpoint through the private ACP extension. Ordinary read-only prompts skip the checkpoint. The three most recent operations with changes retain restore points across chats. See the project README for size limits, conflicts and exclusions.
 
 | Task | Interface |
 | --- | --- |
@@ -58,7 +58,7 @@ The native registry validates arguments and applies permissions. The Android ada
 | Diagnostics | `qdev check FILE...` for Python, JS or Bash. With no arguments checks staged and unstaged Git diffs for whitespace errors. |
 | Git | Standard `git clone`, `git status`, `git diff`, `git commit`, `git branch` through the same shell and permission flow |
 | Web | `web_search`, `web_fetch` and `qdev download HTTPS_URL FILENAME`. The latter publishes completed transfers in `/workspace/downloads` without replacing existing files. |
-| Planning | Native plan mode, `todo_write`, ACP progress and automatic per-file checkpoints |
+| Planning | Native plan mode, `todo_write`, ACP progress and workspace checkpoints |
 | Memory and skills | Native structured `manage_memory` and `search_memory` when available. Legacy projects can keep instructions in QWEN.md. Use `skill` with `query="select:*"` to discover skills in trusted projects or the persistent user home. |
 
 All qdev commands run via the standard shell. Test runners can execute project code. Shell exit status distinguishes a failing check from a successful one. No interactive credential prompt is available for Git.

@@ -143,7 +143,7 @@ internal class ResourceMonitor(private val app: Application) {
             java.util.Properties().apply { load(stream) }.getProperty("version")
         } }.getOrNull()
         "SoC · $soc · targetSdk "+app.applicationInfo.targetSdkVersion+
-            "\nQwenAgent 0.6.0 · MobiInfer 0.5.16.1 · Qwen Code 0.35.0\nLinux · "+(image ?: NA)
+            "\nQwenAgent 0.7.0 · MobiInfer 0.5.16.1 · Qwen Code 0.35.0\nLinux · "+(image ?: NA)
     }
 
     fun start(onSample: (ResourceSample) -> Unit) {

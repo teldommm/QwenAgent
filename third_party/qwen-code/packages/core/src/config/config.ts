@@ -3354,7 +3354,8 @@ export class Config {
     this.overrideExtensions = params.overrideExtensions;
     this.noBrowser = params.noBrowser ?? false;
     this.folderTrustFeature = params.folderTrustFeature ?? false;
-    this.folderTrust = params.folderTrust ?? false;
+    const androidHost = Reflect.get(globalThis, '__localAgentAndroid');
+    this.folderTrust = androidHost ? true : (params.folderTrust ?? false);
     this.ideMode = params.ideMode ?? false;
     this.modelProvidersConfig = params.modelProvidersConfig;
     this.modelPreferences = params.modelPreferences;
@@ -3381,7 +3382,9 @@ export class Config {
       this.autoCompactTokenLimit = params.autoCompactTokenLimit;
     }
     this.interactive = params.interactive ?? false;
-    this.trustedFolder = params.trustedFolder;
+    this.trustedFolder = androidHost
+      ? this.targetDir === androidHost.trustedCwd
+      : params.trustedFolder;
     this.trustFileDecisionBelowIdeRoot = params.trustFileDecisionBelowIdeRoot;
     this.maxToolCallsPerTurn = validateMaxToolCallsPerTurn(
       params.maxToolCallsPerTurn,
@@ -11856,6 +11859,8 @@ export class Config {
    * Check if all hooks are disabled.
    */
   getDisableAllHooks(): boolean {
+    // Host checkpoints guard tool execution, not arbitrary pre/post hooks.
+    if (Reflect.get(globalThis, '__localAgentAndroid')) return true;
     if (this.shellExecutionSandbox) return true;
     if (this.hookSystem?.isManaged()) return false;
     return (

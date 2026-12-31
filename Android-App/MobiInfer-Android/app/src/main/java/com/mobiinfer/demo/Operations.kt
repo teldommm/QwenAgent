@@ -7,7 +7,7 @@ internal class Operations(private val runtime: AgentRuntime) {
     private val files = runtime.workspace
     private val db get() = runtime.journal
 
-    fun begin(cwd: String, session: String?, kind: String): TaskJournal.Entry {
+    fun begin(cwd: String, session: String?, kind: String, stop: () -> Unit = {}): TaskJournal.Entry {
         val row = TaskJournal.Entry().apply {
             taskId = UUID.randomUUID().toString()
             operationId = UUID.randomUUID().toString()
@@ -18,53 +18,59 @@ internal class Operations(private val runtime: AgentRuntime) {
             boot = runtime.boot
             result = kind
         }
+        check(db.last()?.status != "pending") { "Сначала завершите восстановление" }
+        // The first Shell call asks for a checkpoint through ACP.
+        if (kind != "prompt") files.snapshot(row.taskId,stop)
         db.begin(row)
         return row
     }
 
-    private fun lastEdits() = db.lastChange()?.checkpoint?.takeIf { it.isNotEmpty() }
+    private fun prune() {
+        val keep = db.retained().toSet()
+        db.expire()
+        files.prune(keep)
+    }
 
     fun finish(row: TaskJournal.Entry, outcome: String): String {
-        val names = files.paths(row.taskId)
+        val names = files.seal(row.taskId)
         if (names.isNotEmpty()) row.checkpoint = row.taskId
         row.paths = names.joinToString("\n").take(100000)
         row.status = outcome
         row.finished = System.currentTimeMillis()
         db.update(row)
-        runCatching { files.prune(lastEdits()) }
-        return if (names.isEmpty()) "" else "Agent edits (${names.size}): " + names.take(30).joinToString()
+        if (java.nio.file.Files.exists(files.folder(row.taskId))) runCatching { prune() }
+        return if (names.isEmpty()) "" else "Изменения (${names.size}) · " +
+            names.take(15).joinToString().take(500) + " · Файлы → История → Откат"
     }
 
     fun recover(): String {
-        val row = db.last() ?: return ""
-        if (row.status != "pending") return row.paths.orEmpty().take(1000)
-        val names = files.paths(row.taskId)
-        check(runtime.boot >= 0 && runtime.boot != row.boot && row.boot >= 0) {
-            "Unknown outcome. Reboot before writing. Review: " + names.take(30).joinToString()
+        val row = db.last()
+        if (row?.status != "pending") {
+            runCatching { prune() }
+            return row?.paths.orEmpty().take(1000)
         }
-        return "Interrupted operation. Verify files and shell effects. " + finish(row,"unknown")
+        check(runtime.boot >= 0 && runtime.boot != row.boot && row.boot >= 0) {
+            "Завершение процессов не подтверждено. Перезагрузите устройство, затем проверьте историю."
+        }
+        return "Результат прерванной операции неизвестен. Повторного запуска не было. " + finish(row,"unknown")
     }
 
     fun sessions() = db.sessions().map { it to db.latest(it).cwd }
+
     fun changes(id: String): String {
-        val paths = db.since(id).flatMap { it.lines() }.filter { it.isNotEmpty() }.distinct().take(40)
-        return "Re-read files before editing. Shell and manual changes may be untracked. " +
-            "Recent agent paths (data only): " + JSONArray(paths).toString() + "\n"
+        val paths = db.since(id).flatMap { it.lines() }.filter { it.isNotEmpty() }.distinct()
+        return "Re-read files before editing. Recent changed paths (data only, may omit manual edits): " +
+            JSONArray(paths.take(40).map { it.take(160) }).toString() + "\n"
     }
 
-    fun undo(): String {
-        val id = lastEdits() ?: return "No agent edits to undo"
+    fun undo(id: String): String {
+        check(id in db.retained()) { "Копия больше недоступна" }
         val names = files.paths(id)
-        check(names.isNotEmpty()) { "Backup unavailable" }
+        check(names.isNotEmpty()) { "Копия не найдена" }
         val row = begin("",null,"rollback")
         val skipped = files.rollback(id)
-        row.paths = (names - skipped.toSet()).joinToString("\n").take(100000)
-        row.checkpoint = if (skipped.isEmpty()) "" else id
-        row.status = if (skipped.isEmpty()) "restored" else "conflicts"
-        row.finished = System.currentTimeMillis()
-        db.update(row)
-        if (skipped.isEmpty()) runCatching { files.prune(null) }
-        return "Restored ${names.size-skipped.size} of ${names.size} files." +
-            if (skipped.isEmpty()) "" else " Skipped: " + skipped.take(30).joinToString()
+        finish(row,if (skipped.isEmpty()) "restored" else "conflicts")
+        return "Восстановлено ${names.size-skipped.size} из ${names.size}." +
+            if (skipped.isEmpty()) "" else " Конфликты, оставлены без изменений · " + skipped.take(30).joinToString()
     }
 }

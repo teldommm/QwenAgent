@@ -3522,6 +3522,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
+    // Permission has already been checked. The host must acknowledge its
+    // checkpoint before a command can write, including auto-approved calls.
+    const mobile = Reflect.get(globalThis, '__localAgentAndroid');
+    if (mobile && !signal.aborted) {
+      const result = await mobile.workspace.beforeShell();
+      if (result?.ready !== true) throw new Error('No workspace checkpoint');
+    }
     if (signal.aborted) {
       return {
         llmContent: 'Command was cancelled by user before it could start.',

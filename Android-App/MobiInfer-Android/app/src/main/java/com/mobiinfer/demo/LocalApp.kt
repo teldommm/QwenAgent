@@ -40,7 +40,7 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor, editor: EditorS
     var page by rememberSaveable { mutableStateOf(Page.Agent) }
     var text by rememberSaveable { mutableStateOf("") }
     var trust by remember { mutableStateOf(false) }
-    var undo by remember { mutableStateOf(false) }
+    var undo by remember { mutableStateOf<String?>(null) }
     var reset by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(false) }
     var leave by remember { mutableStateOf(false) }
@@ -77,7 +77,7 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor, editor: EditorS
                             focus.clearFocus()
                             trust=true
                         }, { go(Page.Workspace) }, { go(Page.Models) })
-                        Page.Workspace -> WorkspaceScreen(agent, chat, editor, { undo=true }, {
+                        Page.Workspace -> WorkspaceScreen(agent, chat, editor, { undo=it }, {
                             go(Page.Editor)
                         }) { id, dir ->
                             agent.select(id, dir)
@@ -110,13 +110,22 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor, editor: EditorS
             }
         }
     }
+    val recoveryText = chat.resumeDraft
+    if (!chat.busy && !chat.recovery && recoveryText != null && page == Page.Agent) {
+        Confirm("Не удалось восстановить сеанс", "Открыть новый чат с черновиком задачи? Сначала проверьте историю изменений. Команды не будут повторены автоматически.",
+            "Создать черновик",{ agent.dismissResume() }) {
+            text=recoveryText
+            agent.select(null,chat.project)
+        }
+    }
     if (trust) TrustDialog(chat, editor.dirty, { trust=false }) { web, project ->
         if (agent.send(text, web, project)) text=""
         trust=false
     }
-    if (undo) Confirm("Undo the latest agent edits across chats?",
-        "Only files written through the agent editor are covered. Shell changes and created folders stay. Later edits are skipped.",
-        "Restore", { undo=false }) { agent.undo(); go(Page.Agent) }
+    undo?.let { id ->
+        Confirm("Откатить выбранную операцию?", Workspace.SCOPE + " Более поздние изменения останутся на месте.",
+            "Откатить", { undo=null }) { agent.undo(id) }
+    }
     if (reset) Confirm("Close this chat?", "The conversation and unsent prompt will be cleared. Files in /workspace stay in place.",
         "New chat", { reset=false }) { text=""; agent.newChat() }
     if (leave) Confirm("Unsaved changes", "Save or discard your draft before leaving.", "Open editor", { leave=false }) { go(Page.Editor) }
@@ -346,7 +355,7 @@ private fun TrustDialog(chat: Conversation, dirty: Boolean, close: () -> Unit, r
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(project,{project=it},singleLine=true,enabled=chat.selected.isEmpty(),
                     label={Text("Folder relative to /workspace")})
-                Text("Only open trusted projects. Shell commands can change any project and access the network. Undo covers agent text edits only.")
+                Text("Доверяйте только проверенному проекту. Shell может менять файлы во всей /workspace и выходить в сеть даже при выключенном веб-поиске. " + Workspace.SCOPE)
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Checkbox(web,{web=it})
                     Text("Enable search, page access and downloads for this task")

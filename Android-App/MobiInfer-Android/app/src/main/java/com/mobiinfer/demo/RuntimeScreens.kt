@@ -283,6 +283,6 @@ internal fun TerminalScreen(agent: AgentSupervisor, chat: Conversation, dirty: B
             trailingIcon={ IconButton(::submit, enabled=ready) { Icon(Icons.AutoMirrored.Rounded.Send,"Enter") } })
     }
     if (confirm) Confirm("Start a trusted shell?",
-        "Bash starts in /workspace/${chat.project}. Commands can access the network and change any project. Shell changes cannot be undone. Input may be visible in the log. Stop the shell before editing or running the agent.",
+        "Bash в /workspace/${chat.project} может менять все проекты и обращаться к сети. Ввод может остаться на экране. " + Workspace.SCOPE,
         "Start", {confirm=false}) { agent.openShell(chat.project) }
 }

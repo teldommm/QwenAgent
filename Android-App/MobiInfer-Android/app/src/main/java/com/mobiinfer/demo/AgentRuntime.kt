@@ -74,7 +74,7 @@ internal class AgentRuntime(private val app: Application) {
     }
 
     suspend fun start(model: LlamaEngine.Session?, web: Boolean, cwd: String, tuning: Tuning = Tuning(),
-                      info: ModelInfo? = null): Process = withContext(launcher) {
+                      info: ModelInfo? = null, history: Pair<String,Boolean>? = null): Process = withContext(launcher) {
         val root = install()
         val dns = base.resolve("resolv.conf")
         Files.write(dns, resolver(web).toByteArray(), java.nio.file.LinkOption.NOFOLLOW_LINKS,
@@ -88,8 +88,10 @@ internal class AgentRuntime(private val app: Application) {
             "-b", dns.toString()+":/etc/resolv.conf",
             "-b", base.resolve("home").toString()+":/home/agent",
             "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom",
-            "-w", cwd,
-            *(if (model == null) arrayOf("/bin/bash", "--noprofile", "--norc", "-i")
+            "-w", if (history == null) cwd else "/",
+            *(if (history != null) arrayOf("/usr/bin/node","--max-old-space-size=384","/opt/qwen-code/cli.js",
+                  "--android-local-history",if (history.second) "delete" else "preview",cwd,history.first)
+              else if (model == null) arrayOf("/bin/bash", "--noprofile", "--norc", "-i")
               else arrayOf("/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
                   "--acp", "--include-directories=/workspace", "--auth-type", "openai", "--model", model.modelName))
         ).directory(base.toFile())
@@ -99,6 +101,7 @@ internal class AgentRuntime(private val app: Application) {
             put("PROOT_LOADER",libs.resolve("libmobilinux-loader.so").path)
             put("PATH","/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
             put("HOME","/home/agent")
+            put("QWEN_RUNTIME_DIR","/home/agent/.qwen")
             put("GIT_TERMINAL_PROMPT","0")
             put("GIT_PAGER","cat")
             put("MPLBACKEND","Agg")
