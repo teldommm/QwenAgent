@@ -88,6 +88,9 @@ export const MIN_CLAMPED_OUTPUT_TOKENS: TokenCount = 4_000;
  * while an under-sized one reintroduces the #5950 400s.
  */
 export function outputClampMargin(contextWindowSize: number): TokenCount {
+  if (Reflect.get(globalThis, '__localAgentAndroid')) {
+    return Math.max(1, Math.round(0.05 * contextWindowSize));
+  }
   return Math.max(10_000, Math.round(0.05 * contextWindowSize));
 }
 

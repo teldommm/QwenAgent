@@ -1,6 +1,6 @@
 # Local Agent for Android
 
-Version 0.4.1 builds on [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). The project combines on-device Qwen inference with Qwen Code and an Alpine Linux ARM64 development environment. The Android package name is `dev.localagent.core`. The Java namespace remains unchanged for JNI compatibility.
+Version 0.5.0 builds on [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). The project combines on-device Qwen inference with Qwen Code and an Alpine Linux ARM64 development environment. The Android package name is `dev.localagent.core`. The Java namespace remains unchanged for JNI compatibility.
 
 ## Working with the app
 
@@ -21,9 +21,16 @@ The five destinations in section 10 of the plan share a Material 3 theme. The ge
 - **Terminal** opens a trusted Bash session in the selected chat directory. It supports line input, persistent variables, merged output and Stop. There is no PTY, job control or full-screen terminal emulation. The last 32,768 characters of output stay in memory. Do not enter secrets. Bash owns the workspace write lock until the launcher confirms process shutdown. Leaving the tab does not stop Bash.
 - **Models** lists installed copies. The single import button is also available after installation. Stop a running task or terminal before switching. Loading a different model unloads the current one. A failed load leaves its predecessors on disk. Unload before deleting a local copy. The original source documents are never deleted.
 
-## Inference settings in 0.4.1
+## Inference settings in 0.5.0
 
-Each card has **Настройки**. Temperature, optional Top K, Top P, Min P, repetition penalty, the response ceiling and the Qwen Code history compaction threshold apply to the next task. Automatic values keep agent defaults. The output ceiling cannot increase an existing request budget. Qwen Code owns history compaction. Android does not independently summarize the same conversation.
+Open **Models → Настройки** on the selected copy. Each copy keeps its own values. The MobiInfer temperature scale has four labels, Greedy (0), Focused (0.1–0.5), Balanced (0.6, default) and Creative (0.7–1.5). These are temperature ranges. No benchmark ranking is implied.
+
+- Choose a context preset from 4K to 1M subject to model and RAM limits or enter a token count in increments of 1024. The running engine can further reduce the window. The chat counter shows the most recent local request's input tokens and the actual window.
+- Enter the response limit, seed (including zero), Top K, Top P, Min P, repetition penalty or Qwen Code compaction percentage (1–99). Leave an optional field blank for automatic behavior. Qwen Code owns history compression. A smaller tool or remaining-window budget still wins. The Android-only initial overhead estimate is 15% of the window capped at 20,000 tokens. The output margin is 5%. These estimates need device validation.
+- **Deep Thinking** also appears beside the composer when supported. The importer inspects the GGUF tool-use or default template. Supported templates can expose reasoning effort, preservation of earlier reasoning and a thinking budget within the output limit. MobiInfer renders the template and enforces the budget when its parser identifies the closing tag.
+- **Uncensored** is opt-in for recognized external-expert Qwen4 and Qwen3.5 35B-A3B bundles. Saving with it enabled downloads a missing residual projection from the MobiInfer mirrors (Hugging Face or ModelScope) independently of the agent web setting. Android checks its size and SHA-256 before installation and again before loading. Scales are 1.0 and 1.5 respectively. Disabling restores the base model. The adapter stays in private storage for reuse. Agent permissions are unchanged.
+- For bundles with a companion draft, keep **Авто** for native draft detection and dynamic expert loading or choose **Выкл.** to disable speculation. Keep upstream filenames. The loaded card reports the active draft family. A different chat triggers a native context reset before its first prompt. Resuming a saved chat restores ACP history, and consecutive prompts in one session can reuse matching KV prefixes.
+- Qwen3-Coder uses the same local Qwen Code tool registry, permissions and workspace. The adapter validates call IDs and JSON arguments and withholds streaming calls until the finish frame and final stream marker. Support for generating valid tool calls depends on the weights and template.
 
 Context initially requests 4096 tokens. The agent receives the effective size reported by the running engine. For external experts select a manual memory budget or let the app estimate one from physical RAM with a reserve. Elastic expert cache resizing, DMA pacing, Thinking when detected in the template, KV precision and opt-in disk snapshots are passed to MobiInfer. Changes to load-time settings reload an active model. Device limits and native policies may override preferences. KV snapshot use depends on the inference path. Snapshots can contain private conversation data.
 
@@ -34,7 +41,7 @@ The diagnostics card reports available RAM, local API counters, recent request s
 - Install over the previous version with the same signing key and package ID. The previous private `qwen4` directory is read in place. An existing 0.4.0 temperature preference is used for that copy. Do not clear application data.
 - The importer reads GGUF metadata and tensor layouts, split indices and manifest entries. It recognizes Qwen architectures from MobiInfer, including Qwen3, Qwen3.5, Qwen4 and VL language weights. This agent uses text input. A projector in the directory does not enable image input. There is no conversion from SafeTensors.
 - Import checks cannot prove weight authenticity, draft compatibility, tokenization quality or tool-calling accuracy. Use trusted sources. A single import must contain one main model. A draft alone cannot be imported as a chat model.
-- The original MobiInfer metadata, split-file and manifest helpers are adapted from v0.5.16.1. The native runtime is unchanged.
+- The original MobiInfer metadata, split-file and manifest helpers are adapted from v0.5.16.1. JNI passes the draft preference to the existing native runtime.
 
 ### Host checks
 
@@ -44,10 +51,15 @@ From the repository root, set `JSON_JAR` to an org.json JVM jar and use Kotlin 2
 app=Android-App/MobiInfer-Android
 src=$app/app/src/main/java/com/mobiinfer/demo
 tools=$app/tools/linux-shell
-kotlinc -cp "$JSON_JAR" "$src"/{LocalModelImport,LocalGgufParts,MoePackageVerify,GgufMetadataReader}.kt "$tools"/{GgufBuilder,ModelImportTest}.kt -d /tmp/qwen-import-checks
+kotlinc -cp "$JSON_JAR" "$src"/{LocalModelImport,LocalGgufParts,MoePackageVerify,GgufMetadataReader,GenerationSettings,ResidualAdapter}.kt "$tools"/{GgufBuilder,ModelImportTest,GenerationTest}.kt -d /tmp/qwen-import-checks
 kotlin -cp "/tmp/qwen-import-checks:$JSON_JAR" com.mobiinfer.demo.ModelImportTestKt
+kotlin -cp "/tmp/qwen-import-checks:$JSON_JAR" com.mobiinfer.demo.GenerationTestKt
 (cd "$tools" && node --test test_bridge.mjs test_mobile.mjs && python3 -m unittest test_prepare test_qdev)
 ```
+
+For optional offline reference checks pass the Qwen4 Jinja template, Qwen4 adapter and Qwen3.5 adapter paths to GenerationTestKt in that order. After installing and building the pinned Qwen Code workspace, run `npx vitest run src/core/mobiInferContentGenerator.test.ts src/core/mobiInferBudget.test.ts src/core/tokenLimits.test.ts` in `third_party/qwen-code/packages/core`.
+
+On a physical device compare the same coding task with thinking off and on, then with the compatible adapter enabled. Check a two-tool edit, test failure and retry, Stop, chat resume after unloading and an unrelated new chat. Record effective context, active draft, peak RAM, time to passing tests and solved tasks. Host checks cannot establish device throughput or agent quality.
 
 On a physical device test upgrade, import cancellation, one standalone Qwen GGUF, one external MoE package, switching, low-storage failure and a tool-using task after relaunch. Check that the selected model and effective context are used, that both copies survive a restart and that deleting a copy leaves its source intact.
 

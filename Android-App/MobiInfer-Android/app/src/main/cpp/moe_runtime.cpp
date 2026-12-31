@@ -183,7 +183,7 @@ static bool apply_planned_window_envs(mobiinfer::ScopedEnvGuard & env_guard,
 
 MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, int memory_budget_mb,
                                    int context_size, int image_min_tokens, int image_max_tokens,
-                                   bool elastic_resize, DenseRuntimeOptions dense_opts)
+                                   bool elastic_resize, DenseRuntimeOptions dense_opts, bool allow_speculation)
     : impl(std::make_unique<Impl>()) {
     auto & p = impl->params;
     const bool is_moe = !experts.empty();
@@ -862,6 +862,8 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     const bool baseless_pool_on = env_flag_enabled("LLAMA_MOE_BASELESS_POOL");
     bool chunk_paging_on = env_flag_enabled("LLAMA_MOE_CHUNK_PAGING");
 
+    // Off overrides both the device defaults and the per-model config.
+    if (!allow_speculation) impl->dspark = false;
     // Detect speculative draft before planning memory so draft size and verify_rows
     // feed directly into the unified physical memory formula.
     std::string spec_probe_low = spec_override_cfg;

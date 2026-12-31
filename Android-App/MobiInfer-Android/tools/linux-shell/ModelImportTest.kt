@@ -54,7 +54,7 @@ fun main() {
             val legacy = File(root,"qwen4")
             bundle("qwen4exp",40).forEach { f ->
                 val out = File(legacy,f.path.replace("model.gguf","qwen4-les-hexagon.gguf"))
-                out.parentFile.mkdirs()
+                checkNotNull(out.parentFile).mkdirs()
                 out.writeBytes(f.open().use { it.readBytes() })
             }
             val model = LocalModelImport.read(legacy)
@@ -65,6 +65,39 @@ fun main() {
                 entry("models/DFlashSpine.gguf",weights("dflash").build("draft")),
                 entry("models/mmproj.gguf",weights("clip").build("vision"))))
             check(model.draft == "DFlashSpine.gguf")
+        }
+        run("Qwen3 Coder metadata") {
+            val coder = GgufBuilder().addString("general.architecture","qwen3moe")
+                .addString("general.name","Qwen3-Coder-30B-A3B").build("tensor")
+            val info = install(listOf(entry("coder.gguf",coder)))
+            check(info.apiName == "Qwen3-Coder-30B-A3B" && !info.thinking && info.effort.isEmpty())
+        }
+        run("template-gated thinking controls") {
+            val data = GgufBuilder().addString("general.architecture","qwen4exp")
+                .addString("tokenizer.chat_template","enable_thinking preserve_thinking <think></think> " +
+                    "reasoning_effort in ('low', 'high', 'xhigh', 'off')").build("tensor")
+            val info = install(listOf(entry("qwen4.gguf",data)))
+            check(info.budgetTags && info.preserve && info.effort == listOf("low","high","xhigh"))
+            check(!first.budgetTags && !first.preserve && first.effort.isEmpty())
+        }
+        run("named tool-use template takes priority") {
+            val data = GgufBuilder().addString("general.architecture","qwen3moe")
+                .addString("tokenizer.chat_template.tool_use","tools only")
+                .addString("tokenizer.chat_template","enable_thinking").build("tensor")
+            check(!install(listOf(entry("coder.gguf",data))).thinking)
+        }
+        reject("wrong draft family") {
+            install(bundle("qwen4exp",40) + entry("models/dspark-Qwen3.5-35B-A3B.gguf",
+                weights("dspark").build("draft")))
+        }
+        run("DSpine for Qwen4") {
+            val model = install(bundle("qwen4exp",40) + entry("models/Qwen4-35B-A3B-DSpine.gguf",
+                weights("dspine").build("draft")))
+            check(model.draft == "Qwen4-35B-A3B-DSpine.gguf")
+        }
+        run("DSpark for Qwen3.5") {
+            check(install(bundle("qwen35moe",41) + entry("models/dspark-Qwen3.5-35B-A3B.gguf",
+                weights("dspark").build("draft"))).draft != null)
         }
         val split = (1..2).map { entry("part-0000$it-of-00002.gguf",
             weights("qwen3").addSplit(it-1,2).build("tensor$it")) }

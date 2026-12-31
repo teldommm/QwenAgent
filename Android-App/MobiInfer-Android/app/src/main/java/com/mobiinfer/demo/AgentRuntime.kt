@@ -73,7 +73,8 @@ internal class AgentRuntime(private val app: Application) {
             .joinToString("") { "nameserver $it\n" }
     }
 
-    suspend fun start(model: LlamaEngine.Session?, web: Boolean, cwd: String, tuning: Tuning = Tuning()): Process = withContext(launcher) {
+    suspend fun start(model: LlamaEngine.Session?, web: Boolean, cwd: String, tuning: Tuning = Tuning(),
+                      info: ModelInfo? = null): Process = withContext(launcher) {
         val root = install()
         val dns = base.resolve("resolv.conf")
         Files.write(dns, resolver(web).toByteArray(), java.nio.file.LinkOption.NOFOLLOW_LINKS,
@@ -116,7 +117,9 @@ internal class AgentRuntime(private val app: Application) {
                 return@apply
             }
             put("LOCAL_AGENT_TEMPERATURE", tuning.temperature.toString())
-            put("LOCAL_AGENT_SAMPLING", tuning.sampling())
+            put("LOCAL_AGENT_SAMPLING", tuning.sampling(checkNotNull(info)))
+            if (tuning.limit > 0) put("QWEN_CODE_MAX_OUTPUT_TOKENS",
+                minOf(tuning.limit, model.context - 1).toString())
             put("LOCAL_AGENT_COMPACT", tuning.compact.toString())
             put("OPENAI_BASE_URL",model.baseUrl)
             put("OPENAI_MODEL",model.modelName)

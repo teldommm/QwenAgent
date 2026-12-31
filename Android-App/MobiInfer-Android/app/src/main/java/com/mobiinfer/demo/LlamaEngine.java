@@ -13,13 +13,15 @@ final class LlamaEngineKt {
 final class LlamaEngine {
     private native void init(String libs, boolean htp, String probe);
     private native String nativeGetActiveBackend();
-    private native int load(String model, String experts, int budgetMb, int context);
+    private native int load(String model, String experts, int budgetMb, int context, boolean speculative);
     private native int prepare();
     private native String nativeMoeStats();
     private native void nativeSetCacheDir(String path);
     private native void setElasticResizeEnabledNative(boolean enabled);
     private native void setDmaPaceModeNative(int mode);
-    private native void setEnableThinkingNative(boolean enabled);
+    native void fullReset();
+    native int setResidualProjectionNative(String path, float scale);
+    native void setEnableThinkingNative(boolean enabled);
     private native void nativeConfigureKvSnapshots(String path, boolean enabled, long limit);
     native boolean nativeClearKvSnapshots();
     native long[] nativeGetKvSnapshotStats();
@@ -34,9 +36,10 @@ final class LlamaEngine {
     static final class Session {
         final String baseUrl;
         final String bearer;
-        final String modelId, modelName, backend;
+        final String modelId, modelName, backend, draftFamily;
         final int context;
-        Session(int port, String key, String id, String name, int contextSize, String device) {
+        Session(int port, String key, String id, String name, int contextSize, String device, String draft) {
+            draftFamily = draft;
             modelId = id;
             modelName = name;
             context = contextSize;
@@ -54,7 +57,8 @@ final class LlamaEngine {
 
     Session start(Context app, String id, String name, String model, String experts,
                   int budget, int requested, boolean elastic, boolean dma, boolean thinking,
-                  String snapshots, boolean saveCache) throws Exception {
+                  String snapshots, boolean saveCache, boolean speculative,
+                  String projection, float scale) throws Exception {
         if (loaded) throw new IllegalStateException("Model already loaded");
         if (!initialized) {
             System.loadLibrary("mobiinfer");
@@ -70,18 +74,22 @@ final class LlamaEngine {
         setEnableThinkingNative(thinking);
         loaded = true;
         try {
-            int rc = load(model, experts, budget, requested);
+            int rc = load(model, experts, budget, requested, speculative);
             if (rc != 0 || prepare() != 0) throw new IllegalStateException(lastErrorNative());
             requireNpu();
             setEnableThinkingNative(thinking);
-            int actual = new JSONObject(nativeMoeStats()).getInt("context_size");
+            if (projection != null && setResidualProjectionNative(projection, scale) != 0)
+                throw new IllegalStateException("Движок отклонил адаптер Uncensored");
+            JSONObject stats = new JSONObject(nativeMoeStats());
+            int actual = stats.getInt("context_size");
             if (actual <= 0) throw new IllegalStateException("Missing runtime context size");
             byte[] random = new byte[24];
             new SecureRandom().nextBytes(random);
             String key = Base64.encodeToString(random, Base64.NO_WRAP | Base64.URL_SAFE);
             int port = startLocalApiWithHostNative("127.0.0.1", 8080, key);
             if (port <= 0) throw new IllegalStateException("API error " + port);
-            return new Session(port, key, id, name, actual, nativeGetActiveBackend());
+            return new Session(port, key, id, name, actual, nativeGetActiveBackend(),
+                    stats.optString("active_draft_family"));
         } catch (Exception | LinkageError e) {
             stop();
             throw e;

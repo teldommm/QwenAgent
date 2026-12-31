@@ -46,7 +46,12 @@ import {
  * window (issue #5950). Sized to the documented worst case; costs nothing on
  * large windows (the output ceiling binds long before the pad matters).
  */
-export const ESTIMATE_CLAMP_OVERHEAD_PAD = 20_000;
+// Android binds a compact system prompt and tool registry before importing
+// the CLI. The desktop reserve alone exceeds a typical 4K or 8K device window.
+const mobileWindow = Reflect.get(globalThis, '__localAgentAndroid')?.context;
+export const ESTIMATE_CLAMP_OVERHEAD_PAD = mobileWindow
+  ? Math.min(20_000, Math.floor(mobileWindow * 0.15))
+  : 20_000;
 
 export function shouldStopAfterHardRescue(
   shouldForceFromHard: boolean,

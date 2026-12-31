@@ -92,6 +92,8 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 val task = ops.begin(project,session.ifEmpty { null },"prompt")
                 row = task
                 connect(model,web,cwd)
+                guard()
+                models.prepareChat(session)
                 task.sessionId = session
                 runtime.journal.update(task)
                 guard()
@@ -147,7 +149,8 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
 
     private suspend fun connect(model: LlamaEngine.Session, web: Boolean, cwd: String) {
         guard()
-        val p = runtime.start(model, web, cwd, models.tuning(model.modelId))
+        val p = runtime.start(model, web, cwd, models.tuning(model.modelId),
+            checkNotNull(models.updates.value.active))
         child = p
         p.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
         p.outputStream.flush()
@@ -164,7 +167,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         try {
             val init = call("initialize",obj("protocolVersion" to 1,
                 "clientCapabilities" to obj("fs" to obj("readTextFile" to false,"writeTextFile" to true)),
-                "clientInfo" to obj("name" to "local-agent","version" to "0.2.0")))
+                "clientInfo" to obj("name" to "local-agent","version" to "0.5.0")))
             check(init.getInt("protocolVersion")==1) { "Incompatible ACP version" }
             val params = obj("cwd" to cwd,"mcpServers" to JSONArray())
             if (session.isEmpty()) {
@@ -201,6 +204,12 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             val payload = packet.optJSONObject("params") ?: JSONObject()
             if (action.isEmpty() && packet.optInt("id",-1)==id) {
                 val error = packet.optJSONObject("error")
+                val detail = error?.optJSONObject("data")
+                if (detail?.optString("errorKind") == "loop_detected" || detail?.optString("code") == "LOOP_DETECTED") {
+                    val reason = detail.optString("loopReason").ifBlank { detail.optString("loopType") }
+                        .ifBlank { error.optString("message") }
+                    throw IOException("Qwen Code остановил повторяющиеся действия. " + reason.take(120))
+                }
                 if (error != null) throw IOException("ACP error in $method (${error.optInt("code")})")
                 return packet.getJSONObject("result")
             }
@@ -231,6 +240,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
 
     private fun event(update: JSONObject) {
         when (update.optString("sessionUpdate")) {
+            "agent_thought_chunk" -> state.update { it.copy(status="Обдумываю…") }
             "agent_message_chunk", "user_message_chunk" -> {
                 val user = update.optString("sessionUpdate") == "user_message_chunk"
                 val content = update.optJSONObject("content") ?: return

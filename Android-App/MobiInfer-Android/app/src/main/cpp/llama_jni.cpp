@@ -920,7 +920,8 @@ static std::string format_hexagon_quarantine_reload_error(
 extern "C"
 JNIEXPORT jint JNICALL
 Java_com_mobiinfer_demo_LlamaEngine_load(JNIEnv *env, jobject, jstring jmodel_path,
-                                         jstring jexperts_path, jint memory_budget_mb, jint context_size) {
+                                         jstring jexperts_path, jint memory_budget_mb, jint context_size,
+                                         jboolean allow_speculation) {
 try {
     g_htp_load_rejected.store(false);
     clear_last_error();
@@ -1051,7 +1052,7 @@ try {
                 model_path.c_str(), g_experts_path, memory_budget_mb, dense.requested_context_size(),
                 dense.image_min_tokens(), dense.image_max_tokens(),
                 g_moe && g_elastic_resize_enabled.load(std::memory_order_acquire),
-                std::move(dense_opts));
+                std::move(dense_opts), allow_speculation != JNI_FALSE);
             runtime->setSamplingTemperature(get_sampling_temperature());
             {
                 std::string rp_path;

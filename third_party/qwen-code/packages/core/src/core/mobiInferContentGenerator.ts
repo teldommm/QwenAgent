@@ -15,6 +15,7 @@ interface LocalEndpoint {
   readonly baseUrl: string;
   readonly model: string;
   readonly context: number;
+  readonly maxOutputTokens?: number;
   readonly compact?: (tools: Awaited<ReturnType<typeof wire.convertLlmToolsToOpenAI>>) =>
     Awaited<ReturnType<typeof wire.convertLlmToolsToOpenAI>>;
   // Bound in the Node bootstrap. Only this transport can supply the bearer.
@@ -66,8 +67,9 @@ function validateCalls(calls: unknown): void {
   if (!Array.isArray(calls)) throw new Error('Invalid function calls');
   const ids = new Set<string>();
   for (const call of calls) {
-    if (typeof call?.id !== 'string' || !call.id || ids.has(call.id) ||
-        !call.function?.name || typeof call.function.arguments !== 'string') {
+    if (typeof call?.id !== 'string' || !call.id.trim() || ids.has(call.id) ||
+        typeof call.function?.name !== 'string' || !call.function.name.trim() ||
+        typeof call.function.arguments !== 'string') {
       throw new Error('Invalid function identity');
     }
     ids.add(call.id);
@@ -76,6 +78,23 @@ function validateCalls(calls: unknown): void {
       throw new Error('Expected a JSON object for tool arguments');
     }
   }
+}
+
+// Validate the final wire history after Qwen Code merges adjacent messages.
+function validateHistory(messages: ReturnType<typeof wire.convertLlmRequestToOpenAI>) {
+  const pending = new Set<string>();
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      if (!pending.delete(message.tool_call_id)) throw new Error('Unmatched tool result');
+      continue;
+    }
+    if (pending.size) throw new Error('Missing tool result');
+    if (message.role === 'assistant' && message.tool_calls?.length) {
+      validateCalls(message.tool_calls);
+      for (const call of message.tool_calls) pending.add(call.id);
+    }
+  }
+  if (pending.size) throw new Error('Missing tool result');
 }
 
 export class MobiInferContentGenerator implements ContentGenerator {
@@ -92,7 +111,11 @@ export class MobiInferContentGenerator implements ContentGenerator {
       model: this.endpoint.model, modalities: {}, startTime: Date.now(),
       toolResultContentFormat: 'string', splitToolMedia: true,
       responseParsingOptions: { taggedThinkingTags: true },
-      maxOutputTokens: Math.min(cfg?.maxOutputTokens ?? 1536, this.endpoint.context - 1),
+      maxOutputTokens: Math.min(
+        cfg?.maxOutputTokens ?? this.endpoint.context - 1,
+        this.endpoint.maxOutputTokens ?? this.endpoint.context - 1,
+        this.endpoint.context - 1,
+      ),
       ...(stream ? { toolCallParser: new StreamingToolCallParser(),
         taggedThinkingParser: new TaggedThinkingParser() } : {}),
     };
@@ -101,7 +124,7 @@ export class MobiInferContentGenerator implements ContentGenerator {
     const mode = cfg?.toolConfig?.functionCallingConfig?.mode;
     const body = {
       model: context.model, stream,
-      messages: wire.convertLlmRequestToOpenAI(input, context),
+      messages: wire.convertLlmRequestToOpenAI(input, context, { cleanOrphanToolCalls: false }),
       max_tokens: context.maxOutputTokens,
       temperature: cfg?.temperature, top_p: cfg?.topP, stop: cfg?.stopSequences,
       ...(stream ? { stream_options: { include_usage: true } } : {}),
@@ -111,6 +134,7 @@ export class MobiInferContentGenerator implements ContentGenerator {
       ...(cfg?.responseMimeType === 'application/json'
         ? { response_format: { type: 'json_object' } } : {}),
     };
+    validateHistory(body.messages);
     const response = await this.endpoint.infer(this.endpoint.baseUrl + '/chat/completions', {
       method: 'POST', signal, redirect: 'error',
       headers: { 'Content-Type': 'application/json', Accept: stream ? 'text/event-stream' : 'application/json' },
@@ -132,7 +156,10 @@ export class MobiInferContentGenerator implements ContentGenerator {
       throw new Error('Incomplete MobiInfer completion');
     }
     validateCalls(choice.message.tool_calls);
-    if (choice.message.tool_calls?.length && choice.finish_reason === 'length') {
+    if (choice.finish_reason === 'tool_calls' && !choice.message.tool_calls?.length) {
+      throw new Error('Missing MobiInfer tool call');
+    }
+    if (choice.message.tool_calls?.length && !['stop', 'tool_calls'].includes(choice.finish_reason)) {
       throw new Error('Truncated MobiInfer tool call');
     }
     return wire.convertOpenAIResponseToLlm(data, context);
@@ -145,6 +172,7 @@ export class MobiInferContentGenerator implements ContentGenerator {
 
   private async *consume(response: Response, context: RequestContext, signal: AbortSignal) {
     let terminal: GenerateContentResponse | undefined;
+    let toolBytes = 0;
     const calls = new Map<number, { id: string; function: { name: string; arguments: string } }>();
     for await (const event of events(response)) {
       signal.throwIfAborted();
@@ -162,6 +190,14 @@ export class MobiInferContentGenerator implements ContentGenerator {
       for (const delta of choice?.delta?.tool_calls ?? []) {
         if (!Number.isInteger(delta.index) || delta.index < 0 || delta.index >= 128)
           throw new Error('Invalid tool index');
+        if ((delta.id != null && typeof delta.id !== 'string') ||
+            (delta.function?.name != null && typeof delta.function.name !== 'string') ||
+            (delta.function?.arguments != null && typeof delta.function.arguments !== 'string')) {
+          throw new Error('Invalid tool fragment');
+        }
+        toolBytes += (delta.id?.length ?? 0) + (delta.function?.name?.length ?? 0) +
+          (delta.function?.arguments?.length ?? 0);
+        if (toolBytes > 4194304) throw new Error('Oversized MobiInfer tool calls');
         const call = calls.get(delta.index) ?? { id: '', function: { name: '', arguments: '' } };
         if (delta.id && call.id && delta.id !== call.id) throw new Error('Conflicting tool IDs');
         if (delta.id) call.id = delta.id;
@@ -169,9 +205,30 @@ export class MobiInferContentGenerator implements ContentGenerator {
         call.function.arguments += delta.function?.arguments ?? '';
         calls.set(delta.index, call);
       }
+      // A partial call must not emit even a tool preparation. Hand complete
+      // calls to the standard parser once, in index order, on the finish frame.
+      if (choice?.delta?.tool_calls) delete choice.delta.tool_calls;
+      if (choice?.finish_reason === 'tool_calls' && !calls.size) {
+        throw new Error('Missing MobiInfer tool call');
+      }
       if (choice?.finish_reason && calls.size) {
-        if (choice.finish_reason === 'length') throw new Error('Truncated MobiInfer tool call');
-        validateCalls([...calls.values()]);
+        if (!['stop', 'tool_calls'].includes(choice.finish_reason)) {
+          throw new Error('Truncated MobiInfer tool call');
+        }
+        const complete = Array.from({ length: calls.size }, (_, index) => {
+          const call = calls.get(index);
+          if (!call) throw new Error('Missing tool index');
+          return { ...call, index, type: 'function' as const };
+        });
+        validateCalls(complete);
+        choice.delta = { ...choice.delta, tool_calls: complete };
+      }
+      // Structured MobiInfer reasoning is already separate from visible
+      // text. Avoid buffering the entire answer while looking for inline tags.
+      if (choice?.delta && 'reasoning_content' in choice.delta &&
+          typeof choice.delta.reasoning_content === 'string' && choice.delta.reasoning_content &&
+          !context.hasTaggedThinkingThought) {
+        context.responseParsingOptions = { taggedThinkingTagsAfterReasoning: true };
       }
       const result = wire.convertOpenAIChunkToLlm(frame, context);
       if (choice?.finish_reason) {

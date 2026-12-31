@@ -24,6 +24,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+import androidx.compose.ui.text.input.KeyboardType
 
 @Composable
 internal fun ModelsScreen(store: ModelStore, state: ModelState, locked: Boolean, chat: () -> Unit) {
@@ -66,10 +68,12 @@ internal fun ModelsScreen(store: ModelStore, state: ModelState, locked: Boolean,
                     Text(model.summary(),style=style.bodyMedium)
                     if (active) {
                         Text("${state.backend} · ${state.actualContext} токенов", style=style.labelLarge)
+                        if (model.draft != null) Text("Активный Draft · ${state.draftFamily.ifBlank { "выкл." }}")
+                        if (state.activeTuning?.uncensored == true) Text("Uncensored включён")
                         Button(chat, enabled=state.phase == Phase.ACTIVE) { Text("Открыть чат") }
                         OutlinedButton(store::release, enabled=enabled) { Text("Выгрузить") }
                     } else {
-                        Text("Контекст · ${minOf(model.contextLimit,tuning.context)} токенов",style=style.bodySmall)
+                        Text("Контекст · ${minOf(store.maxContext(model),tuning.context)} токенов",style=style.bodySmall)
                         Button({
                             if (state.active == null) store.activate(model) else switching = model
                         },enabled=enabled) { Text(if (state.active == null) "Загрузить" else "Переключиться") }
@@ -139,29 +143,74 @@ private fun Choice(label: String, value: String, options: List<String>, choose: 
 }
 
 @Composable
+private fun Numeric(label: String, raw: String, decimal: Boolean = false, change: (String) -> Unit) {
+    OutlinedTextField(raw, { if (it.length <= 16) change(it) }, Modifier.fillMaxWidth(),
+        singleLine=true, label={ Text(label) }, placeholder={ Text("Авто") },
+        keyboardOptions=KeyboardOptions(keyboardType=if (decimal) KeyboardType.Decimal else KeyboardType.Number))
+}
+
+@Composable
 private fun TuningDialog(model: ModelInfo, store: ModelStore, active: Boolean, close: () -> Unit) {
-    val original = remember(model.id) { store.tuning(model.id) }
+    val cap = store.maxContext(model)
+    val original = remember(model.id) {
+        val saved = store.tuning(model.id).forModel(model)
+        saved.copy(context=minOf(saved.context,cap))
+    }
+    val defaults = Tuning(context=minOf(4096,cap))
     var t by remember(model.id) { mutableStateOf(original) }
-    val cap = minOf(model.contextLimit, if (model.arch.startsWith("qwen4") && model.experts != null)
-        1048576 else if (model.experts == null) 32768 else 131072)
-    val contexts = (listOf(1024,2048,4096,8192,16384,32768,65536,131072,262144,524288,1048576)
-        .filter { it <= cap } + cap).distinct().map { it.toString() }
+    var raw by remember(model.id) { mutableStateOf(GenerationFields(t)) }
+    val contexts = (2..10).map { 1024 shl it }.filter { it <= cap }.associateBy {
+        if (it == 1048576) "1M" else "${it/1024}K"
+    }
     var advanced by remember { mutableStateOf(false) }
-    val reload = active && original.needsReload(t)
+    val next = raw.parse(t)
+    val error = if (next == null) "Проверьте числа. Для авто оставьте поле пустым." else next.problem(cap)
+    val reload = active && next != null && original.needsReload(next)
     AlertDialog(onDismissRequest=close, title={ Text("Параметры модели") },
         text={ Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(model.name,style=MaterialTheme.typography.titleMedium)
-            Text("Температура · %.1f".format(t.temperature))
-            Slider(t.temperature, { t=t.copy(temperature=it) }, valueRange=0f..1.5f, steps=14)
-            if (model.thinking) Option("Рассуждения",t.thinking) { t=t.copy(thinking=it) }
-            Choice("Контекст",minOf(t.context,cap).toString(),contexts) { t=t.copy(context=it.toInt()) }
-            Text("Большой контекст требует больше памяти. Движок может уменьшить его при загрузке.",
+            Text("Температура · %.1f · %s".format(t.temperature,temperatureTier(t.temperature)))
+            Slider(t.temperature, { t=t.copy(temperature=(it*10).roundToInt()/10f) }, valueRange=0f..1.5f, steps=14)
+            if (contexts.isNotEmpty()) Choice("Контекст",
+                contexts.entries.find { it.value.toString() == raw.context }?.key ?: "Вручную",
+                contexts.keys.toList()) { raw=raw.copy(context=contexts.getValue(it).toString()) }
+            Numeric("Токены контекста · шаг 1024",raw.context) { raw=raw.copy(context=it) }
+            Numeric("Лимит ответа в токенах",raw.limit) { raw=raw.copy(limit=it) }
+            Text("Окно до $cap токенов. Движок может уменьшить окно, а агент ограничивает ответ свободным местом.",
                 style=MaterialTheme.typography.bodySmall)
-            Choice("Сжатие истории", if (t.compact == 0) "Авто" else "${t.compact}%",
-                listOf("Авто","60%","70%","80%","90%")) {
-                t=t.copy(compact=it.removeSuffix("%").toIntOrNull() ?: 0)
+            if (model.thinking) {
+                Option("Deep Thinking",t.thinking) { t=t.copy(thinking=it) }
+                if (t.thinking) {
+                    if (model.effort.isNotEmpty()) Choice("Уровень",t.effort.ifEmpty { "Авто" },
+                        listOf("Авто")+model.effort) { t=t.copy(effort=if (it == "Авто") "" else it) }
+                    if (model.budgetTags) Numeric("Токены на рассуждения",raw.budget) { raw=raw.copy(budget=it) }
+                    if (model.preserve) Option("Сохранять рассуждения в контексте",t.preserve) { t=t.copy(preserve=it) }
+                }
             }
-            Text("Порог автоматического сжатия в Qwen Code.",style=MaterialTheme.typography.bodySmall)
+            model.adapter?.let { adapter ->
+                Option("Uncensored",t.uncensored) { t=t.copy(uncensored=it) }
+                if (t.uncensored) Text("При сохранении отсутствующий адаптер ${adapter.family} будет загружен с Hugging Face или ModelScope и проверен по SHA-256. Масштаб ${adapter.scale}.",
+                    style=MaterialTheme.typography.bodySmall)
+            }
+            if (model.experts != null && model.draft != null) {
+                Choice("Ускорение Draft",if (t.speculative) "Авто" else "Выкл.",listOf("Авто","Выкл.")) {
+                    t=t.copy(speculative=it == "Авто")
+                }
+            }
+            Numeric("Сжатие истории Qwen Code, %",raw.compact) { raw=raw.copy(compact=it) }
+            TextButton({ advanced = !advanced }) {
+                Text(if (advanced) "Скрыть параметры генерации" else "Ещё параметры генерации")
+            }
+            if (advanced) {
+                Text("Пустое поле оставляет автоматический выбор.",style=MaterialTheme.typography.bodySmall)
+                Numeric("Seed · от 0",raw.seed) { raw=raw.copy(seed=it) }
+                Numeric("Top K",raw.topK) { raw=raw.copy(topK=it) }
+                Numeric("Top P · до 1",raw.topP,true) { raw=raw.copy(topP=it) }
+                Numeric("Min P · до 1",raw.minP,true) { raw=raw.copy(minP=it) }
+                Numeric("Штраф повторов · до 2",raw.penalty,true) { raw=raw.copy(penalty=it) }
+            }
+            HorizontalDivider()
+            Text("Память и движок",style=MaterialTheme.typography.titleMedium)
             if (model.experts != null) {
                 Option("Бюджет RAM автоматически",t.budget == 0) {
                     t=t.copy(budget=if (it) 0 else store.autoBudget)
@@ -179,33 +228,14 @@ private fun TuningDialog(model: ModelInfo, store: ModelStore, active: Boolean, c
             Option("Снимки KV на диске",t.snapshots) { t=t.copy(snapshots=it) }
             if (t.snapshots) Text("До 2,5 ГиБ. Снимки могут содержать данные диалога. Использование зависит от движка.",
                 style=MaterialTheme.typography.bodySmall)
-            TextButton({ advanced = !advanced }) {
-                Text(if (advanced) "Скрыть параметры генерации" else "Ещё параметры генерации")
-            }
-            if (advanced) {
-                fun value(n: Number) = if (n.toFloat() == 0f) "Авто" else n.toString()
-                Choice("Лимит ответа",value(t.limit),listOf("Авто","256","512","1024","2048","4096","8192")) {
-                    t=t.copy(limit=it.toIntOrNull() ?: 0)
-                }
-                Choice("Top K",value(t.topK),listOf("Авто","10","20","40","64","100")) {
-                    t=t.copy(topK=it.toIntOrNull() ?: 0)
-                }
-                Choice("Top P",value(t.topP),listOf("Авто","0.7","0.8","0.9","0.95","1.0")) {
-                    t=t.copy(topP=it.toFloatOrNull() ?: 0f)
-                }
-                Choice("Min P",value(t.minP),listOf("Авто","0.01","0.05","0.1","0.2")) {
-                    t=t.copy(minP=it.toFloatOrNull() ?: 0f)
-                }
-                Choice("Штраф повторов",value(t.penalty),listOf("Авто","1.0","1.05","1.1","1.2","1.3")) {
-                    t=t.copy(penalty=it.toFloatOrNull() ?: 0f)
-                }
-                Text("Лимит ответа не увеличивает бюджет, выделенный агентом.",style=MaterialTheme.typography.bodySmall)
-            }
-            TextButton({ t=Tuning() }) { Text("Сбросить настройки") }
+            TextButton({ t=defaults; raw=GenerationFields(defaults) }) { Text("Сбросить настройки") }
             if (reload) Text("Модель будет перезагружена.")
         } },
-        confirmButton={ TextButton({ close(); store.configure(model,t) }) {
-            Text(if (reload) "Перезагрузить" else "Сохранить")
+        confirmButton={ Column {
+            if (error != null) Text(error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+            TextButton({ close(); store.configure(model,checkNotNull(next)) },enabled=error == null) {
+                Text(if (reload) "Перезагрузить" else "Сохранить")
+            }
         } },
         dismissButton={ TextButton(close) { Text("Отмена") } })
 }

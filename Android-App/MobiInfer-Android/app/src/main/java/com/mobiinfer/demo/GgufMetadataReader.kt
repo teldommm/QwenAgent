@@ -52,6 +52,9 @@ object GgufMetadataReader {
         val name: String? = null,
         val basename: String? = null,
         val supportsThinking: Boolean = false,
+        val preserveThinking: Boolean = false,
+        val effort: List<String> = emptyList(),
+        val budgetTags: Boolean = false,
         val fileType: Int? = null,
         val type: String? = null,
         val tensorCount: Long = 0L,
@@ -95,7 +98,11 @@ object GgufMetadataReader {
         var architecture: String? = null
         var name: String? = null
         var basename: String? = null
+        var toolTemplate = false
         var supportsThinking = false
+        var preserveThinking = false
+        var effort = emptyList<String>()
+        var budgetTags = false
         var fileType: Int? = null
         var type: String? = null
         var splitIndex: Int? = null
@@ -154,9 +161,24 @@ object GgufMetadataReader {
                         skipValue(input, valueType, checkCancelled)
                     }
                 }
-                "tokenizer.chat_template" -> {
+                "tokenizer.chat_template", "tokenizer.chat_template.tool_use" -> {
                     val value = readWantedString(input, valueType, 1024L * 1024)
-                    supportsThinking = value?.contains("enable_thinking", ignoreCase = true) == true
+                    // Match the native preference for the named tool-use template.
+                    if (toolTemplate || value.isNullOrBlank()) continue
+                    toolTemplate = key.endsWith(".tool_use")
+                    preserveThinking = false
+                    budgetTags = false
+                    effort = emptyList()
+                    supportsThinking = "enable_thinking" in value
+                    if (supportsThinking) {
+                        preserveThinking = "preserve_thinking" in value
+                        budgetTags = "<think>" in value && "</think>" in value
+                        if ("reasoning_effort" in value) {
+                            effort = listOf("low","medium","high","xhigh").filter {
+                                "'$it'" in value || "\"$it\"" in value
+                            }
+                        }
+                    }
                 }
                 else -> {
                     if (key.endsWith(".block_count")) {
@@ -181,6 +203,7 @@ object GgufMetadataReader {
             name = name?.trim()?.takeIf { it.isNotEmpty() },
             basename = basename?.trim()?.takeIf { it.isNotEmpty() },
             supportsThinking = supportsThinking,
+            preserveThinking = preserveThinking, effort = effort, budgetTags = budgetTags,
             fileType = fileType,
             type = type?.trim(),
             tensorCount = tensorCount,

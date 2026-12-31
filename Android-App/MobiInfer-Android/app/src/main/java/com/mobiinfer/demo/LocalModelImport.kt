@@ -9,7 +9,8 @@ import java.util.UUID
 internal data class ModelInfo(
     val root: File, val path: String, val experts: String?, val name: String,
     val arch: String, val quant: String, val bytes: Long, val contextLimit: Int,
-    val thinking: Boolean, val draft: String?, val layers: Int
+    val thinking: Boolean, val draft: String?, val layers: Int,
+    val preserve: Boolean, val effort: List<String>, val budgetTags: Boolean
 ) {
     val id get() = root.name
     val apiName get() = name.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.')
@@ -24,7 +25,7 @@ internal object LocalModelImport {
     private val architectures = setOf("qwen", "qwen2", "qwen2moe", "qwen2vl", "qwen3",
         "qwen3moe", "qwen3next", "qwen3vl", "qwen3vlmoe", "qwen35", "qwen35moe",
         "qwen4exp", "qwen4")
-    private val drafts = setOf("dspark", "dflash", "dflash2", "dflashspine")
+    private val drafts = setOf("dspark", "dspine", "dflash", "dflash2", "dflashspine")
     private val layer = Regex("layer_([0-9]+)[.]bin")
     private val quant = Regex("(?i)(IQ[0-9]+_[A-Z0-9_]+|Q[0-9]+_(K(_[A-Z0-9]+)?|[0-9]+)|BF16|F16|F32)")
     private val types = mapOf(0 to "F32", 1 to "F16", 2 to "Q4_0", 3 to "Q4_1", 7 to "Q8_0",
@@ -89,6 +90,15 @@ internal object LocalModelImport {
             "Лишние или несовместимые вспомогательные файлы GGUF"
         }
         val draft = extras.entries.firstOrNull { it.value.architecture in drafts }?.key
+        if (draft != null) {
+            // Check explicit target labels offline. The native loader still probes
+            // the actual draft tensors and selects the supported implementation.
+            val target = draft.name.lowercase().filter { it.isLetterOrDigit() }
+            require(("qwen435ba3b" !in target || arch in setOf("qwen4","qwen4exp")) &&
+                ("qwen3535ba3b" !in target || arch == "qwen35moe")) {
+                "Семейство Draft не соответствует основной модели"
+            }
+        }
         val manifests = plan.entries.filter { it.path.endsWith("/manifest.json") }
         val shards = plan.entries.filter { it.path.endsWith(".bin") }
         val manifest = manifests.singleOrNull()
@@ -143,7 +153,7 @@ internal object LocalModelImport {
             .filterNot { it.isISOControl() }.take(100).ifBlank { arch }
         return ModelInfo(root, main.relativeTo(root).invariantSeparatorsPath, folder, name,
             arch, label, plan.bytes, meta.contextLength ?: 16384, meta.supportsThinking,
-            draft?.name, shards.size)
+            draft?.name, shards.size, meta.preserveThinking, meta.effort, meta.budgetTags)
     }
 
     fun read(root: File, verify: Boolean = false, cancel: () -> Unit = {}): ModelInfo {

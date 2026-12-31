@@ -5,6 +5,8 @@ import android.app.Application
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
@@ -14,29 +16,12 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 internal enum class Phase { EMPTY, BUSY, READY, ACTIVE }
-internal data class Tuning(
-    val context: Int = 4096, val budget: Int = 0, val kv: String = "auto",
-    val elastic: Boolean = false, val dma: Boolean = false, val snapshots: Boolean = false,
-    val thinking: Boolean = false, val temperature: Float = .6f,
-    val compact: Int = 0, val limit: Int = 0, val topK: Int = 0,
-    val topP: Float = 0f, val minP: Float = 0f, val penalty: Float = 0f
-) {
-    fun sampling(): String = JSONObject().apply {
-        if (limit > 0) put("max_tokens",limit)
-        if (topK > 0) put("top_k",topK)
-        if (topP > 0) put("top_p",topP.toDouble())
-        if (minP > 0) put("min_p",minP.toDouble())
-        if (penalty > 0) put("repeat_penalty",penalty.toDouble())
-    }.toString()
-    fun needsReload(other: Tuning) = context != other.context || budget != other.budget ||
-        kv != other.kv || elastic != other.elastic || dma != other.dma ||
-        snapshots != other.snapshots || thinking != other.thinking
-}
 internal data class ModelState(
     val phase: Phase = Phase.BUSY, val message: String = "",
     val models: List<ModelInfo> = emptyList(), val active: ModelInfo? = null,
     val preview: ModelInfo? = null, val free: Long = 0, val progress: Int? = null,
-    val cancellable: Boolean = false, val actualContext: Int = 0, val backend: String = ""
+    val cancellable: Boolean = false, val actualContext: Int = 0, val backend: String = "",
+    val draftFamily: String = "", val activeTuning: Tuning? = null
 )
 internal class LocalAgent : Application() {
     val models by lazy { ModelStore(this) }
@@ -46,6 +31,8 @@ internal class LocalAgent : Application() {
 /** All filesystem and native work uses the same serial executor. Only a task can hold a lease. */
 internal class ModelStore(private val app: Application) {
     private val worker = Executors.newSingleThreadExecutor()
+    private val dispatcher = worker.asCoroutineDispatcher()
+    private var lastChat: String? = null
     private val engine = LlamaEngine()
     private val directory = File(app.filesDir, "local-models")
     private val state = MutableStateFlow(ModelState())
@@ -55,9 +42,11 @@ internal class ModelStore(private val app: Application) {
     @Volatile private var session: LlamaEngine.Session? = null
     @Volatile private var signal: CancellationSignal? = null
     private var pending: Pair<LocalModelImport.Plan, ModelInfo>? = null
-    private val ram = ActivityManager.MemoryInfo().also {
+    private val ramBytes = ActivityManager.MemoryInfo().also {
         app.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
-    }.totalMem / 1048576
+    }.totalMem
+    private val ram = ramBytes / 1048576
+    fun maxContext(model: ModelInfo) = model.deviceContextCap(ramBytes)
     val maxBudget = (((ram - 3072) / 100) * 100).toInt().coerceAtLeast(3800)
     val autoBudget = minOf(10200, maxBudget)
     val device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} · $ram МиБ RAM"
@@ -69,7 +58,13 @@ internal class ModelStore(private val app: Application) {
             getBoolean("elastic",false), getBoolean("dma",false), getBoolean("snapshots",false),
             getBoolean("thinking",false), getFloat("temperature",old),
             getInt("compact",0),getInt("limit",0),getInt("topK",0),
-            getFloat("topP",0f),getFloat("minP",0f),getFloat("penalty",0f))
+            getFloat("topP",0f),getFloat("minP",0f),getFloat("penalty",0f),
+            getLong("seed",-1L), getInt("thinkingBudget",0), getString("effort","").orEmpty(),
+            getBoolean("preserve",true), getBoolean("speculative",true), getBoolean("uncensored",false))
+    }
+    private fun effectiveTuning(model: ModelInfo): Tuning {
+        val settings = tuning(model.id).forModel(model)
+        return settings.copy(context=settings.context.coerceIn(1,maxContext(model)))
     }
     private fun save(id: String, t: Tuning) {
         prefs(id).edit().putInt("context",t.context).putInt("budget",t.budget)
@@ -77,7 +72,10 @@ internal class ModelStore(private val app: Application) {
             .putBoolean("snapshots",t.snapshots).putBoolean("thinking",t.thinking)
             .putFloat("temperature",t.temperature).putInt("compact",t.compact)
             .putInt("limit",t.limit).putInt("topK",t.topK).putFloat("topP",t.topP)
-            .putFloat("minP",t.minP).putFloat("penalty",t.penalty).apply()
+            .putFloat("minP",t.minP).putFloat("penalty",t.penalty)
+            .putLong("seed",t.seed).putInt("thinkingBudget",t.thinkingBudget).putString("effort",t.effort)
+            .putBoolean("preserve",t.preserve).putBoolean("speculative",t.speculative)
+            .putBoolean("uncensored",t.uncensored).apply()
     }
 
     private fun publish(message: String = "") {
@@ -89,7 +87,8 @@ internal class ModelStore(private val app: Application) {
             else -> Phase.READY
         }
         state.value = ModelState(phase, message, installed, active, pending?.second,
-            directory.usableSpace, actualContext = loaded?.context ?: 0, backend = loaded?.backend.orEmpty())
+            directory.usableSpace, actualContext = loaded?.context ?: 0, backend = loaded?.backend.orEmpty(),
+            draftFamily = loaded?.draftFamily.orEmpty(), activeTuning = active?.let { effectiveTuning(it) })
     }
 
     init {
@@ -167,7 +166,14 @@ internal class ModelStore(private val app: Application) {
         } else ""
     }
 
+    suspend fun prepareChat(id: String) = withContext(dispatcher) {
+        check(session != null && id.isNotBlank())
+        if (lastChat != null && lastChat != id) engine.fullReset()
+        lastChat = id
+    }
+
     private fun unload() {
+        lastChat = null
         if (session != null) {
             engine.stop()
             session = null
@@ -176,7 +182,9 @@ internal class ModelStore(private val app: Application) {
     private fun load(model: ModelInfo, tuning: Tuning) {
         check(model in installed)
         require(LocalModelImport.read(model.root) == model) { "Файлы модели изменились" }
-        val t = tuning.copy(context=tuning.context.coerceIn(1,model.contextLimit))
+        val t = tuning.forModel(model)
+        val adapter = if (t.uncensored) requireNotNull(model.adapter) else null
+        val projection = adapter?.resolve(app.filesDir,false)
         require(t.kv in listOf("auto","f16","q8_0","tq4_0"))
         val kv = File(app.cacheDir,"kv_cache_type.pref")
         kv.writeText(t.kv)
@@ -186,17 +194,32 @@ internal class ModelStore(private val app: Application) {
         session = engine.start(app, model.id, model.apiName, model.main.path, model.expertPath,
             if (t.budget == 0) autoBudget else t.budget.coerceIn(3800,maxBudget),
             t.context, t.elastic && model.experts != null, t.dma, t.thinking,
-            snapshots.absolutePath, t.snapshots)
+            snapshots.absolutePath, t.snapshots, t.speculative,
+            projection, adapter?.scale ?: 0f)
     }
     fun activate(model: ModelInfo) = launch("Загрузка модели…") {
-        load(model,tuning(model.id))
+        load(model,effectiveTuning(model))
         ""
     }
     fun configure(model: ModelInfo, t: Tuning) = launch("Применение настроек…") {
         check(model in installed)
-        val old = tuning(model.id)
-        if (model.id == session?.modelId && old.needsReload(t)) load(model,t)
-        save(model.id,t)
+        val old = effectiveTuning(model)
+        t.problem(maxContext(model))?.let { error(it) }
+        val adapter = if (t.uncensored) requireNotNull(model.adapter) else null
+        val path = adapter?.resolve(app.filesDir,true)
+        val next = t.forModel(model)
+        if (model.id == session?.modelId) {
+            if (old.needsReload(next)) load(model,next)
+            else {
+                if (old.uncensored != next.uncensored) {
+                    check(engine.setResidualProjectionNative(path,adapter?.scale ?: 0f) == 0) {
+                        "Движок отклонил адаптер Uncensored"
+                    }
+                }
+                if (old.thinking != next.thinking) engine.setEnableThinkingNative(next.thinking)
+            }
+        }
+        save(model.id,next)
         "Настройки сохранены"
     }
     fun release() = launch("Выгрузка…") { unload(); "" }
@@ -222,6 +245,7 @@ internal class ModelStore(private val app: Application) {
     }
     fun benchmark() = launch("Тест скорости · до 64 токенов…") {
         val active = checkNotNull(session)
+        lastChat = "" // The benchmark owns the most recent prefix.
         benchmarkLocal(active.baseUrl,active.bearer,active.modelName)
         val data = JSONObject(engine.getLocalApiTelemetryJsonNative())
         val speed = data.optDouble("last_decode_tps",0.0)

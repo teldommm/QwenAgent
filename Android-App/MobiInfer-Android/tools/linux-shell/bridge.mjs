@@ -18,11 +18,13 @@ if (endpoint.pathname !== '/v1' || !endpoint.port || endpoint.username || endpoi
 const model = process.env.OPENAI_MODEL;
 const context = Number(process.env.LOCAL_AGENT_CONTEXT);
 if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$/.test(model ?? '') ||
-    !Number.isSafeInteger(context) || context < 1)
+    !Number.isSafeInteger(context) || context < 2)
   throw new Error('Invalid local model configuration');
 const compactPercent = Number(process.env.LOCAL_AGENT_COMPACT ?? 0);
-const compactAt = [60,70,80,90].includes(compactPercent) ? compactPercent / 100 : undefined;
+const compactAt = Number.isInteger(compactPercent) && compactPercent > 0 && compactPercent < 100 ? compactPercent / 100 : undefined;
 const sampling = JSON.parse(process.env.LOCAL_AGENT_SAMPLING ?? '{}');
+const maxOutputTokens = Number.isSafeInteger(sampling.max_tokens) && sampling.max_tokens > 0
+  ? Math.min(context - 1, sampling.max_tokens) : undefined;
 const send = globalThis.fetch.bind(globalThis);
 const web = process.env.LOCAL_AGENT_WEB === '1';
 const tools = toolNames(web);
@@ -36,15 +38,30 @@ const infer = async (input, init) => {
   request.headers.set('Authorization', 'Bearer ' + secret);
   const temperature = Number(process.env.LOCAL_AGENT_TEMPERATURE);
   if (!Number.isFinite(temperature) || temperature < 0 || temperature > 1.5)
-    return send(request, {redirect:'error'});
+    throw new Error('Invalid local temperature');
   const body = await request.json();
   body.temperature = temperature;
-  for (const [field, max] of Object.entries({top_k:100, top_p:1, min_p:1, repeat_penalty:2})) {
+  body.cache_prompt = true;
+  if (typeof sampling.enable_thinking === 'boolean') {
+    const kwargs = {enable_thinking:sampling.enable_thinking};
+    if (sampling.enable_thinking) {
+      if (['low','medium','high','xhigh'].includes(sampling.reasoning_effort))
+        kwargs.reasoning_effort = sampling.reasoning_effort;
+      if (typeof sampling.preserve_thinking === 'boolean')
+        kwargs.preserve_thinking = sampling.preserve_thinking;
+    }
+    body.chat_template_kwargs = kwargs;
+  }
+  for (const [field, max] of Object.entries({top_k:1000000, top_p:1, min_p:1, repeat_penalty:2})) {
     const value = sampling[field];
     if (Number.isFinite(value) && value > 0 && value <= max) body[field] = value;
   }
-  if (Number.isSafeInteger(sampling.max_tokens) && sampling.max_tokens > 0) {
-    body.max_tokens = Math.min(body.max_tokens ?? context, sampling.max_tokens, context - 1);
+  if (Number.isSafeInteger(sampling.seed) && sampling.seed >= 0 && sampling.seed < 0xffffffff)
+    body.seed = sampling.seed;
+  body.max_tokens = Math.min(body.max_tokens ?? context, maxOutputTokens ?? context, context - 1);
+  if (sampling.enable_thinking === true && Number.isSafeInteger(sampling.thinking_budget_tokens) &&
+      sampling.thinking_budget_tokens > 0) {
+    body.thinking_budget_tokens = Math.min(sampling.thinking_budget_tokens, body.max_tokens - 1);
   }
   const headers = new Headers(request.headers);
   headers.delete('content-length');
@@ -53,7 +70,7 @@ const infer = async (input, init) => {
 };
 Object.defineProperty(globalThis, '__localAgentAndroid', {
   value: Object.freeze({baseUrl:endpoint.href, model,
-    context, compactAt, tools, infer,
+    context, maxOutputTokens, compactAt, tools, infer,
     compact: declarations => compactTools(declarations,tools),
     search: web ? search : undefined}),
 });

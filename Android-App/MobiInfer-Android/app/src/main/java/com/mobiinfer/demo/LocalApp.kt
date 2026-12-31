@@ -73,7 +73,7 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor, editor: EditorS
                 label="Section") { section ->
                 holder.SaveableStateProvider(section.name) {
                     when (section) {
-                        Page.Agent -> ChatScreen(chat, model, text, { text=it }, {
+                        Page.Agent -> ChatScreen(store, chat, model, text, { text=it }, {
                             focus.clearFocus()
                             trust=true
                         }, { go(Page.Workspace) }, { go(Page.Models) })
@@ -176,7 +176,7 @@ internal fun PageIcon(page: Page, selected: Boolean) {
 }
 
 @Composable
-private fun ChatScreen(chat: Conversation, model: ModelState, draft: String, edit: (String) -> Unit,
+private fun ChatScreen(store: ModelStore, chat: Conversation, model: ModelState, draft: String, edit: (String) -> Unit,
                        send: () -> Unit, files: () -> Unit, models: () -> Unit) {
     val active = model.phase == Phase.ACTIVE
     val c = MaterialTheme.colorScheme
@@ -236,6 +236,28 @@ private fun ChatScreen(chat: Conversation, model: ModelState, draft: String, edi
             LaunchedEffect(chat.turns.size) {
                 if (chat.turns.lastOrNull()?.text.isNullOrEmpty()) list.scrollToItem(0)
             }
+        }
+        val selected = model.active
+        val tuning = model.activeTuning
+        if (selected != null && tuning != null && active) {
+            val stats by produceState<InferenceStats?>(null,selected.id,chat.busy) {
+                do {
+                    value = store.telemetry()
+                    if (chat.busy) kotlinx.coroutines.delay(2000)
+                } while (chat.busy)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                if (selected.thinking) FilterChip(selected=tuning.thinking,
+                    onClick={ store.configure(selected,tuning.copy(thinking=!tuning.thinking)) },
+                    enabled=!chat.busy && !chat.connected && model.preview == null,
+                    label={ Text("Deep Thinking") })
+                val prompt = stats?.prompt ?: 0
+                Text(if (prompt > 0) "Последний ввод · $prompt / ${model.actualContext}"
+                    else "Контекст · ${model.actualContext}",style=MaterialTheme.typography.labelSmall)
+            }
+            if (model.message.isNotBlank() && model.message != "Настройки сохранены")
+                Text(model.message,Modifier.padding(horizontal=16.dp),style=MaterialTheme.typography.bodySmall)
         }
         Surface(Modifier.padding(12.dp).fillMaxWidth(), shape=MaterialTheme.shapes.extraLarge,
             color=c.surfaceContainerHigh) {
