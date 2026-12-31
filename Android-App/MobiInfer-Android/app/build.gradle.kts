@@ -95,8 +95,8 @@ android {
         applicationId = "dev.localagent.core"
         minSdk = 26
         targetSdk = 36
-        versionCode = 40
-        versionName = "0.4.0"
+        versionCode = 41
+        versionName = "0.4.1"
         ndk {
             abiFilters.add("arm64-v8a")
         }

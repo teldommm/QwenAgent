@@ -1,7 +1,7 @@
 package com.mobiinfer.demo;
 
 import android.content.Context;
-import java.io.File;
+import org.json.JSONObject;
 import java.security.SecureRandom;
 import android.util.Base64;
 
@@ -15,6 +15,14 @@ final class LlamaEngine {
     private native String nativeGetActiveBackend();
     private native int load(String model, String experts, int budgetMb, int context);
     private native int prepare();
+    private native String nativeMoeStats();
+    private native void nativeSetCacheDir(String path);
+    private native void setElasticResizeEnabledNative(boolean enabled);
+    private native void setDmaPaceModeNative(int mode);
+    private native void setEnableThinkingNative(boolean enabled);
+    private native void nativeConfigureKvSnapshots(String path, boolean enabled, long limit);
+    native boolean nativeClearKvSnapshots();
+    native long[] nativeGetKvSnapshotStats();
     private native String lastErrorNative();
     private native int startLocalApiWithHostNative(String host, int port, String key);
     private native void stopLocalApiNative();
@@ -26,7 +34,13 @@ final class LlamaEngine {
     static final class Session {
         final String baseUrl;
         final String bearer;
-        Session(int port, String key) {
+        final String modelId, modelName, backend;
+        final int context;
+        Session(int port, String key, String id, String name, int contextSize, String device) {
+            modelId = id;
+            modelName = name;
+            context = contextSize;
+            backend = device;
             baseUrl = "http://127.0.0.1:" + port + "/v1";
             bearer = key;
         }
@@ -38,7 +52,9 @@ final class LlamaEngine {
             throw new IllegalStateException("Hexagon NPU required. Available backend: " + backend);
     }
 
-    Session start(Context app, File root) {
+    Session start(Context app, String id, String name, String model, String experts,
+                  int budget, int requested, boolean elastic, boolean dma, boolean thinking,
+                  String snapshots, boolean saveCache) throws Exception {
         if (loaded) throw new IllegalStateException("Model already loaded");
         if (!initialized) {
             System.loadLibrary("mobiinfer");
@@ -47,19 +63,26 @@ final class LlamaEngine {
             initialized = true;
         }
         requireNpu();
+        nativeSetCacheDir(app.getCacheDir().getAbsolutePath());
+        nativeConfigureKvSnapshots(snapshots, saveCache, 2560L << 20);
+        setElasticResizeEnabledNative(elastic);
+        setDmaPaceModeNative(dma ? 3 : 0);
+        setEnableThinkingNative(thinking);
         loaded = true;
         try {
-            int rc = load(new File(root, BundleImport.MODEL).getPath(),
-                          new File(root, BundleImport.EXPERTS).getPath(), 10200, 4096);
+            int rc = load(model, experts, budget, requested);
             if (rc != 0 || prepare() != 0) throw new IllegalStateException(lastErrorNative());
             requireNpu();
+            setEnableThinkingNative(thinking);
+            int actual = new JSONObject(nativeMoeStats()).getInt("context_size");
+            if (actual <= 0) throw new IllegalStateException("Missing runtime context size");
             byte[] random = new byte[24];
             new SecureRandom().nextBytes(random);
             String key = Base64.encodeToString(random, Base64.NO_WRAP | Base64.URL_SAFE);
             int port = startLocalApiWithHostNative("127.0.0.1", 8080, key);
             if (port <= 0) throw new IllegalStateException("API error " + port);
-            return new Session(port, key);
-        } catch (RuntimeException | LinkageError e) {
+            return new Session(port, key, id, name, actual, nativeGetActiveBackend());
+        } catch (Exception | LinkageError e) {
             stop();
             throw e;
         }

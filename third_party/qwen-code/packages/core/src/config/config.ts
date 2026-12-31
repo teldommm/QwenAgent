@@ -6524,10 +6524,17 @@ export class Config {
   }
 
   getContentGeneratorConfig(): ContentGeneratorConfig {
-    return (
+    const config =
       getRuntimeContentGenerator()?.contentGeneratorConfig ??
-      this.contentGeneratorConfig
-    );
+      this.contentGeneratorConfig;
+    // The local server can clamp the requested context. Chat compression
+    // and prompt budgeting read this object directly, bypassing the getter
+    // for the model window. Keep both paths aligned on Android.
+    const local = Reflect.get(globalThis, '__localAgentAndroid');
+    if (local && config && config.contextWindowSize !== local.context) {
+      return { ...config, contextWindowSize: local.context };
+    }
+    return config;
   }
 
   getContentGeneratorConfigSources(): ContentGeneratorConfigSources {
@@ -12614,7 +12621,9 @@ export class Config {
   }
 
   getAutoCompactThreshold(): number | undefined {
-    const threshold = this.autoCompactThreshold;
+    const threshold =
+      Reflect.get(globalThis, '__localAgentAndroid')?.compactAt ??
+      this.autoCompactThreshold;
     if (typeof threshold === 'number' && threshold > 0 && threshold <= 1) {
       return threshold;
     }

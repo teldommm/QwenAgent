@@ -73,7 +73,7 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor, editor: EditorS
                 label="Section") { section ->
                 holder.SaveableStateProvider(section.name) {
                     when (section) {
-                        Page.Agent -> ChatScreen(chat, model.phase, text, { text=it }, {
+                        Page.Agent -> ChatScreen(chat, model, text, { text=it }, {
                             focus.clearFocus()
                             trust=true
                         }, { go(Page.Workspace) }, { go(Page.Models) })
@@ -176,9 +176,9 @@ internal fun PageIcon(page: Page, selected: Boolean) {
 }
 
 @Composable
-private fun ChatScreen(chat: Conversation, phase: Phase, draft: String, edit: (String) -> Unit,
+private fun ChatScreen(chat: Conversation, model: ModelState, draft: String, edit: (String) -> Unit,
                        send: () -> Unit, files: () -> Unit, models: () -> Unit) {
-    val active = phase == Phase.ACTIVE
+    val active = model.phase == Phase.ACTIVE
     val c = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     val list = rememberLazyListState()
@@ -200,9 +200,10 @@ private fun ChatScreen(chat: Conversation, phase: Phase, draft: String, edit: (S
                 AgentMark(chat.busy && !chat.terminal, Modifier.size(92.dp))
                 Text(if (chat.selected.isNotEmpty()) "Resume chat" else "Local Agent", style=type.displaySmall)
                 Text(when {
-                    !active -> "Load Qwen4 to work on this device."
+                    model.models.isEmpty() -> "Импортируйте модель для локальной работы."
+                    !active -> "Загрузите модель в разделе Models."
                     chat.selected.isNotEmpty() -> "Your next message will reload this session."
-                    else -> "Qwen4 is ready. What shall we work on?"
+                    else -> "${model.active?.name} · Модель готова к работе"
                 }, style=type.bodyLarge, color=c.onSurfaceVariant, textAlign=TextAlign.Center)
                 if (!active) Button(models) { Text("Open models") }
                 else if (draft.isBlank() && !chat.busy) {
@@ -220,7 +221,7 @@ private fun ChatScreen(chat: Conversation, phase: Phase, draft: String, edit: (S
                     if (turn.text.isNotBlank()) {
                         Column(Modifier.fillMaxWidth().animateItem(), horizontalAlignment=
                             if (turn.user) Alignment.End else Alignment.Start) {
-                            if (!turn.user) Text("Qwen4", Modifier.padding(start=4.dp,bottom=4.dp),
+                            if (!turn.user) Text("Agent", Modifier.padding(start=4.dp,bottom=4.dp),
                                 style=type.labelLarge, color=c.primary)
                             Surface(shape=if (turn.user) RoundedCornerShape(22.dp,22.dp,6.dp,22.dp)
                                 else RoundedCornerShape(6.dp,22.dp,22.dp,22.dp),

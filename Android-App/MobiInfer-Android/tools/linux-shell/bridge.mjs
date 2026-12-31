@@ -15,6 +15,14 @@ if (endpoint.hostname !== '127.0.0.1' || endpoint.protocol !== 'http:') throw ne
 if (endpoint.pathname !== '/v1' || !endpoint.port || endpoint.username || endpoint.password ||
     endpoint.search || endpoint.hash) throw new Error('Invalid inference endpoint');
 
+const model = process.env.OPENAI_MODEL;
+const context = Number(process.env.LOCAL_AGENT_CONTEXT);
+if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$/.test(model ?? '') ||
+    !Number.isSafeInteger(context) || context < 1)
+  throw new Error('Invalid local model configuration');
+const compactPercent = Number(process.env.LOCAL_AGENT_COMPACT ?? 0);
+const compactAt = [60,70,80,90].includes(compactPercent) ? compactPercent / 100 : undefined;
+const sampling = JSON.parse(process.env.LOCAL_AGENT_SAMPLING ?? '{}');
 const send = globalThis.fetch.bind(globalThis);
 const web = process.env.LOCAL_AGENT_WEB === '1';
 const tools = toolNames(web);
@@ -31,14 +39,21 @@ const infer = async (input, init) => {
     return send(request, {redirect:'error'});
   const body = await request.json();
   body.temperature = temperature;
+  for (const [field, max] of Object.entries({top_k:100, top_p:1, min_p:1, repeat_penalty:2})) {
+    const value = sampling[field];
+    if (Number.isFinite(value) && value > 0 && value <= max) body[field] = value;
+  }
+  if (Number.isSafeInteger(sampling.max_tokens) && sampling.max_tokens > 0) {
+    body.max_tokens = Math.min(body.max_tokens ?? context, sampling.max_tokens, context - 1);
+  }
   const headers = new Headers(request.headers);
   headers.delete('content-length');
   return send(url, {method:'POST', headers, signal:request.signal,
     body:JSON.stringify(body), redirect:'error'});
 };
 Object.defineProperty(globalThis, '__localAgentAndroid', {
-  value: Object.freeze({baseUrl:endpoint.href, model:'Qwen4-35B-A3B',
-    context:4096, tools, infer,
+  value: Object.freeze({baseUrl:endpoint.href, model,
+    context, compactAt, tools, infer,
     compact: declarations => compactTools(declarations,tools),
     search: web ? search : undefined}),
 });

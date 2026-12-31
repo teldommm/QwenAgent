@@ -147,7 +147,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
 
     private suspend fun connect(model: LlamaEngine.Session, web: Boolean, cwd: String) {
         guard()
-        val p = runtime.start(model, web, cwd, models.temperature)
+        val p = runtime.start(model, web, cwd, models.tuning(model.modelId))
         child = p
         p.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
         p.outputStream.flush()

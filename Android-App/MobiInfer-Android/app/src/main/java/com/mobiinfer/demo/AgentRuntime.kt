@@ -73,7 +73,7 @@ internal class AgentRuntime(private val app: Application) {
             .joinToString("") { "nameserver $it\n" }
     }
 
-    suspend fun start(model: LlamaEngine.Session?, web: Boolean, cwd: String, temperature: Float = .6f): Process = withContext(launcher) {
+    suspend fun start(model: LlamaEngine.Session?, web: Boolean, cwd: String, tuning: Tuning = Tuning()): Process = withContext(launcher) {
         val root = install()
         val dns = base.resolve("resolv.conf")
         Files.write(dns, resolver(web).toByteArray(), java.nio.file.LinkOption.NOFOLLOW_LINKS,
@@ -90,7 +90,7 @@ internal class AgentRuntime(private val app: Application) {
             "-w", cwd,
             *(if (model == null) arrayOf("/bin/bash", "--noprofile", "--norc", "-i")
               else arrayOf("/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
-                  "--acp", "--include-directories=/workspace", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"))
+                  "--acp", "--include-directories=/workspace", "--auth-type", "openai", "--model", model.modelName))
         ).directory(base.toFile())
         cmd.environment().apply {
             clear()
@@ -115,9 +115,12 @@ internal class AgentRuntime(private val app: Application) {
                 put("HISTFILE", "/dev/null")
                 return@apply
             }
-            put("LOCAL_AGENT_TEMPERATURE", temperature.toString())
+            put("LOCAL_AGENT_TEMPERATURE", tuning.temperature.toString())
+            put("LOCAL_AGENT_SAMPLING", tuning.sampling())
+            put("LOCAL_AGENT_COMPACT", tuning.compact.toString())
             put("OPENAI_BASE_URL",model.baseUrl)
-            put("OPENAI_MODEL","Qwen4-35B-A3B")
+            put("OPENAI_MODEL",model.modelName)
+            put("LOCAL_AGENT_CONTEXT",model.context.toString())
             put("OPENAI_API_KEY","local-session")
             put("QWEN_CODE_DISABLE_PRECONNECT","1")
             put("QWEN_CODE_NO_RELAUNCH","1")
