@@ -791,19 +791,13 @@ std::string MoeRuntime::next(bool & done, const PrefillProgressCallback & on_pro
                 final->timings.vision_encode_ms
             };
             impl->context_truncated = final->truncated;
-            const int64_t wall = ggml_time_ms() - impl->request_start;
             const int64_t ttft = impl->first_token ? impl->first_token - impl->request_start : -1;
             {
                 std::lock_guard<std::mutex> lock(impl->last_diag_mtx);
                 impl->last_legacy_ttft_ms = ttft > 0 ? static_cast<double>(ttft) : final->timings.prompt_ms;
             }
-            nlohmann::json record = {
-                {"vision_htp", impl->vision_htp.load(std::memory_order_acquire)}, {"dspark", impl->dspark},
-                {"label", impl->label}, {"images", impl->files.size()},
-                {"wall_ms", wall}, {"ttft_ms", ttft},
-                {"timings", final->timings.to_json()}, {"response", impl->response}
-            };
-            std::ofstream(impl->directory + "/benchmark.jsonl", std::ios::app) << record.dump() << '\n';
+            // Imported packages are immutable. A benchmark.jsonl sidecar
+            // would invalidate the package on the next scan and store model text.
             common_log_flush(common_log_main());
             LOGi("MoE runtime: BENCH vision=%s dspark=%d wall_ms=%lld ttft_ms=%lld timings=%s",
                  impl->vision_htp.load(std::memory_order_acquire) ? "HTP" : "CPU", impl->dspark,
@@ -1095,6 +1089,10 @@ MoeWindowStats MoeRuntime::moeWindowStats() const {
     } else if (impl->server) {
         if (llama_context * ctx = impl->server->get_llama_context()) {
             stats = mobiinfer::populate_moe_window_stats(ctx, llama_context_get_pressure_stats(ctx));
+            const auto memory = impl->server->request_memory_sample();
+            stats.kv_bytes = memory.kv_bytes;
+            stats.draft_kv_bytes = memory.draft_kv_bytes;
+            stats.draft_tensor_bytes = memory.draft_tensor_bytes;
         } else {
             stats = mobiinfer::populate_moe_window_stats(nullptr, {});
         }

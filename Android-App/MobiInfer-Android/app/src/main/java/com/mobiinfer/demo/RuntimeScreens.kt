@@ -19,11 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.input.KeyboardType
 
@@ -86,8 +82,9 @@ internal fun ModelsScreen(store: ModelStore, state: ModelState, locked: Boolean,
                     }
                 }
             }
-            if (active && state.phase == Phase.ACTIVE) key(model.id) { Monitor(store,state,enabled) }
+            if (active) key(model.id) { Monitor(store,state,enabled) }
         }
+        if (state.active == null) Monitor(store,state,false)
     }
     if (choosing) AlertDialog(onDismissRequest={ choosing=false }, title={ Text("Импорт Qwen") },
         text={ Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -222,7 +219,9 @@ private fun TuningDialog(model: ModelInfo, store: ModelStore, active: Boolean, c
                 }
                 Option("Эластичный кэш экспертов",t.elastic) { t=t.copy(elastic=it) }
             }
-            Option("Сглаживание нагрузки DMA",t.dma) { t=t.copy(dma=it) }
+            Option("DMA pacing · плавный интерфейс",t.dma) { t=t.copy(dma=it) }
+            Text("Hybrid снижает нагрузку от передач NPU. В фоне и в многооконном режиме он включается автоматически.",
+                style=MaterialTheme.typography.bodySmall)
             Choice("Точность KV",t.kv,listOf("auto","f16","q8_0","tq4_0")) { t=t.copy(kv=it) }
             if (t.kv == "tq4_0") Text("Экспериментальный режим",style=MaterialTheme.typography.bodySmall)
             Option("Снимки KV на диске",t.snapshots) { t=t.copy(snapshots=it) }
@@ -238,57 +237,6 @@ private fun TuningDialog(model: ModelInfo, store: ModelStore, active: Boolean, c
             }
         } },
         dismissButton={ TextButton(close) { Text("Отмена") } })
-}
-
-@Composable
-private fun Monitor(store: ModelStore, state: ModelState, enabled: Boolean) {
-    var last by remember { mutableStateOf<InferenceStats?>(null) }
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner, store) {
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                last=store.telemetry()
-                delay(1500)
-            }
-        }
-    }
-    val stats = last
-    var report by remember { mutableStateOf("") }
-    var clear by remember { mutableStateOf(false) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) {
-        it?.let { uri -> store.export(uri,report) }
-    }
-    Card(shape=MaterialTheme.shapes.large) {
-        Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            Text("Диагностика",style=MaterialTheme.typography.titleLarge)
-            if (stats == null) Text("Ожидание данных…")
-            else {
-                val summary = buildString {
-                    appendLine("Запросы · ${stats.requests} / активны ${stats.running} / ошибки ${stats.errors}")
-                    if (stats.freeMb > 0) appendLine("Свободно RAM · ${stats.freeMb} МБ")
-                    if (stats.maxSlots > 0) appendLine("Слоты MoE · ${stats.slots} / ${stats.maxSlots}")
-                    if (stats.requests > 0) {
-                        appendLine("Ввод · ${stats.prompt} ток. · %.1f ток/с".format(stats.prefill))
-                        appendLine("Ответ · ${stats.tokens} ток. · %.1f ток/с".format(stats.speed))
-                        appendLine("Время запроса · ${stats.duration} мс")
-                    }
-                    append("Снимки KV · ${stats.snapshotCount} · ${LocalModelImport.mib(stats.snapshotBytes)}")
-                }
-                Text(summary,style=MaterialTheme.typography.bodyMedium)
-                val log = stats.recent.joinToString("\n")
-                if (log.isNotEmpty()) Text(log,style=MaterialTheme.typography.bodySmall)
-                TextButton({ store.benchmark() },enabled=enabled) { Text("Тест скорости") }
-                TextButton({
-                    report = listOf(store.device,state.active?.summary(),state.backend,
-                        "Контекст · ${state.actualContext}",summary,log).joinToString("\n")
-                    export.launch("QwenAgent-diagnostics.txt")
-                },enabled=enabled) { Text("Экспорт диагностики") }
-                TextButton({ clear=true },enabled=enabled) { Text("Очистить снимки KV") }
-            }
-        }
-    }
-    if (clear) Confirm("Очистить снимки KV?", "История чатов останется на устройстве.",
-        "Очистить", { clear=false }, store::clearCache)
 }
 
 @Composable

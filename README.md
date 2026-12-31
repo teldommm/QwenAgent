@@ -1,6 +1,6 @@
 # Local Agent for Android
 
-Version 0.5.0 builds on [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). The project combines on-device Qwen inference with Qwen Code and an Alpine Linux ARM64 development environment. The Android package name is `dev.localagent.core`. The Java namespace remains unchanged for JNI compatibility.
+Version 0.6.0 builds on [MobiInfer Android v0.5.16.1](https://github.com/IPADS-SAI/Mobiinfer-Android/tree/v0.5.16.1). The project combines on-device Qwen inference with Qwen Code and an Alpine Linux ARM64 development environment. The Android package name is `dev.localagent.core`. The Java namespace remains unchanged for JNI compatibility.
 
 ## Working with the app
 
@@ -21,7 +21,7 @@ The five destinations in section 10 of the plan share a Material 3 theme. The ge
 - **Terminal** opens a trusted Bash session in the selected chat directory. It supports line input, persistent variables, merged output and Stop. There is no PTY, job control or full-screen terminal emulation. The last 32,768 characters of output stay in memory. Do not enter secrets. Bash owns the workspace write lock until the launcher confirms process shutdown. Leaving the tab does not stop Bash.
 - **Models** lists installed copies. The single import button is also available after installation. Stop a running task or terminal before switching. Loading a different model unloads the current one. A failed load leaves its predecessors on disk. Unload before deleting a local copy. The original source documents are never deleted.
 
-## Inference settings in 0.5.0
+## Inference settings
 
 Open **Models → Настройки** on the selected copy. Each copy keeps its own values. The MobiInfer temperature scale has four labels, Greedy (0), Focused (0.1–0.5), Balanced (0.6, default) and Creative (0.7–1.5). These are temperature ranges. No benchmark ranking is implied.
 
@@ -34,7 +34,15 @@ Open **Models → Настройки** on the selected copy. Each copy keeps its
 
 Context initially requests 4096 tokens. The agent receives the effective size reported by the running engine. For external experts select a manual memory budget or let the app estimate one from physical RAM with a reserve. Elastic expert cache resizing, DMA pacing, Thinking when detected in the template, KV precision and opt-in disk snapshots are passed to MobiInfer. Changes to load-time settings reload an active model. Device limits and native policies may override preferences. KV snapshot use depends on the inference path. Snapshots can contain private conversation data.
 
-The diagnostics card reports available RAM, local API counters, recent request status and throughput. The speed test sends one fixed local request of up to 64 output tokens without tools or chat history. It measures the selected model under current device conditions. The text export excludes prompts, credentials, response content and file paths.
+## Resources and diagnostics in 0.6.0
+
+Open **Models → Ресурсы и диагностика**. The monitor samples available memory, app RSS, CPU time, battery level and temperature, Android thermal status and free space. During agent or terminal work it also looks for the app's Linux process tree. CPU is expressed per core and can exceed 100%. Summed RSS can double count shared pages. Android can hide process data. Missing measurements, including NPU utilization, show **н/д**. The active backend and token rates are reported separately. KV storage and draft tensors are sampled by the inference worker and can lag by one update. Tensor size is distinct from resident RAM.
+
+- Task summaries record the first successful ACP write, the first recognized direct test command with a confirmed zero exit status, sampled RSS peaks and thermal status. Short tests can finish between samples. These measurements do not certify the entire test suite.
+- A model operation, terminal, undo and agent task take turns. Critical memory pressure or overheating schedules unloading after the task checkpoint. If process shutdown or the checkpoint cannot be verified, new work stays blocked. Review the journal and recovery instructions. Losing KV does not delete saved ACP chats.
+- **DMA pacing** can change without reloading. The foreground preference selects Off or Hybrid. Background, shared-window and non-top activity states request Hybrid automatically. The monitor displays the actual native mode, including any device override.
+- **Benchmark** uses the MobiInfer prompt, greedy decoding, thinking off and up to 64 generated tokens per pass. Choose the active configuration, a baseline without Draft (temporary reload when needed), or Off followed by Hybrid. Run full screen and let the device cool between comparisons. The two passes share the same process, so cache warming, heating and the process lifetime RSS high-water mark affect interpretation. Leaving full screen, severe heat or low memory can cancel a run. The test clears working KV and restores settings. If a reload fails, load the model again.
+- **Runtime logs** shows a bounded in-memory event log. **Экспорт диагностики** adds device and runtime information, settings, request counters and the latest startup, model, import, task and benchmark summaries. Summaries are retained privately across restarts. Clearing events only clears the in-memory ring. By default neither chat content nor tool payloads are added. Optional process Logcat can contain personal data even after redaction. Review the preview before saving a TXT file through the Android picker.
 
 ### Import and upgrade limits
 
@@ -55,6 +63,15 @@ kotlinc -cp "$JSON_JAR" "$src"/{LocalModelImport,LocalGgufParts,MoePackageVerify
 kotlin -cp "/tmp/qwen-import-checks:$JSON_JAR" com.mobiinfer.demo.ModelImportTestKt
 kotlin -cp "/tmp/qwen-import-checks:$JSON_JAR" com.mobiinfer.demo.GenerationTestKt
 (cd "$tools" && node --test test_bridge.mjs test_mobile.mjs && python3 -m unittest test_prepare test_qdev)
+```
+
+For the resource and benchmark checks also set `ANDROID_JAR` to the SDK 36 platform jar and `COROUTINES_JAR` to kotlinx-coroutines-core-jvm. The stand-ins under `benchmark-test` run only on the host.
+
+```bash
+cp="$JSON_JAR:$COROUTINES_JAR:$ANDROID_JAR"
+kotlinc -cp "$cp" "$src"/{LocalModelImport,LocalGgufParts,MoePackageVerify,GgufMetadataReader,GenerationSettings,ResidualAdapter,ResourceMonitor,RuntimeLogBuffer,LocalBenchmark,BenchmarkReport}.kt "$tools/ResourceTest.kt" "$tools"/benchmark-test/*.kt -d /tmp/qwen-monitor
+kotlin -cp "/tmp/qwen-monitor:$cp" com.mobiinfer.demo.ResourceTestKt
+kotlin -cp "/tmp/qwen-monitor:$cp" com.mobiinfer.demo.BenchmarkTestKt
 ```
 
 For optional offline reference checks pass the Qwen4 Jinja template, Qwen4 adapter and Qwen3.5 adapter paths to GenerationTestKt in that order. After installing and building the pinned Qwen Code workspace, run `npx vitest run src/core/mobiInferContentGenerator.test.ts src/core/mobiInferBudget.test.ts src/core/tokenLimits.test.ts` in `third_party/qwen-code/packages/core`.

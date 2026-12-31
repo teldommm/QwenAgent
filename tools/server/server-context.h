@@ -196,6 +196,11 @@ struct server_context {
     // get the underlying draft llama_context (if speculative draft is attached), or nullptr
     // not thread-safe, should only be used from the main thread
     llama_context * get_draft_context() const;
+    // Negative values mean the decode owner has not published a sample yet.
+    struct memory_sample {
+        int64_t kv_bytes, draft_kv_bytes, draft_tensor_bytes;
+    };
+    memory_sample request_memory_sample() const;
 
     // get a new response reader, used by CLI application
     server_response_reader get_response_reader();

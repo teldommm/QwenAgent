@@ -74,7 +74,7 @@ internal data class Tuning(
     }.toString()
 
     fun needsReload(other: Tuning) = context != other.context || budget != other.budget ||
-        kv != other.kv || elastic != other.elastic || dma != other.dma ||
+        kv != other.kv || elastic != other.elastic ||
         snapshots != other.snapshots || speculative != other.speculative
 }
 

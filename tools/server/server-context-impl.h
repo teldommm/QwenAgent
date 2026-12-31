@@ -382,6 +382,9 @@ private:
 
     llama_context * ctx_tgt = nullptr;
 
+    std::atomic<bool> memory_sample_requested{false};
+    std::atomic<int64_t> sampled_kv{-1}, sampled_draft_kv{-1}, sampled_draft_tensors{-1};
+
     // Per-instance decode-owner MoE pressure callback invoked at the top of update_slots().
     std::atomic<server_context::moe_pressure_owner_cb_t> moe_pressure_owner_cb{nullptr};
 

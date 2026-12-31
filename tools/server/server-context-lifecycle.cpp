@@ -1144,6 +1144,11 @@ server_reset_conversation_result server_context::reset_conversation(
     return out;
 }
 
+server_context::memory_sample server_context::request_memory_sample() const {
+    impl->memory_sample_requested.store(true);
+    return {impl->sampled_kv.load(), impl->sampled_draft_kv.load(), impl->sampled_draft_tensors.load()};
+}
+
 llama_context * server_context::get_draft_context() const {
     return impl->ctx_dft.get();
 }

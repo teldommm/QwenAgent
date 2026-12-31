@@ -17,7 +17,8 @@ internal data class Conversation(
     val project: String = "", val selected: String = "", val connected: Boolean = false, val status: String = "",
     val plan: List<PlanStep> = emptyList(), val tools: List<ToolEvent> = emptyList(),
     val terminal: Boolean = false, val shellReady: Boolean = false,
-    val approval: Approval? = null, val stopping: Boolean = false
+    val approval: Approval? = null, val stopping: Boolean = false,
+    val recovery: Boolean = false
 )
 
 private fun obj(vararg pairs: Pair<String,Any>): JSONObject =
@@ -45,9 +46,14 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 val message = ops.recover()
                 files.release()
                 ready = true
+                models.relinquish()
+                RuntimeLogBuffer.log("linux","Готово")
                 state.value = Conversation(status=message)
             } catch (e: Exception) {
-                state.value = Conversation(status=e.message ?: "Initialization failed")
+                val pending = runCatching { runtime.journal.last()?.status == "pending" }.getOrDefault(true)
+                if (!pending) models.relinquish()
+                RuntimeLogBuffer.log("linux","Ошибка запуска · "+e.javaClass.simpleName)
+                state.value = Conversation(status=e.message ?: "Initialization failed",recovery=pending)
             }
         }
     }
@@ -62,13 +68,14 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
     }
 
     @Synchronized fun undo() {
-        if (!ready || state.value.busy) return
+        if (!ready || state.value.busy || !models.reserve()) return
         state.update { it.copy(busy=true,stopping=true,status="Restoring…") }
         scope.launch {
             val result = runCatching {
                 files.acquire()
                 try { ops.undo() } finally { files.release() }
             }
+            models.relinquish()
             state.update { it.copy(busy=false,stopping=false,status=result.getOrElse { e -> e.message ?: "Restore failed" }) }
         }
     }
@@ -78,6 +85,8 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         if (!ready || old.busy || old.stopping || text.isBlank()) return false
         if (session.isNotBlank() && project != old.project) return false
         val model = models.acquire() ?: return false
+        models.resources.begin()
+        RuntimeLogBuffer.log("agent","Старт · восстановление="+session.isNotEmpty())
         state.value = old.copy(busy=true, tools=emptyList(), plan=emptyList(), status="Preparing…",project=project)
         scope.launch {
             var row: TaskJournal.Entry? = null
@@ -91,6 +100,8 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 val prefix = if (session.isEmpty()) "" else ops.changes(session)
                 val task = ops.begin(project,session.ifEmpty { null },"prompt")
                 row = task
+                models.prepareChat(session)
+                guard()
                 connect(model,web,cwd)
                 guard()
                 models.prepareChat(session)
@@ -115,19 +126,15 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             } finally {
                 val p = child
                 state.update { it.copy(stopping=true,status="Stopping…",approval=null) }
-                if (p != null) {
-                    runCatching { p.outputStream.close() }
-                    if (!p.waitFor(5,TimeUnit.SECONDS)) p.destroyForcibly()
-                    if (p.waitFor() != 73) {
-                        ready = false
-                        message = "Process status unknown. Reboot before writing."
-                    }
+                if (!drained(p)) {
+                    models.resources.shell = true
+                    ready = false
+                    message = "Завершение Linux не подтверждено. Требуется восстановление."
                 }
                 child = null
                 out = null
                 inbox = null
                 restoring = false
-                models.relinquish()
                 if (ready && row != null) {
                     try {
                         message = message.ifBlank { outcome } + " " + ops.finish(row,outcome)
@@ -137,10 +144,24 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                     }
                 }
                 if (ready && acquired) files.release()
-                state.update { it.copy(busy=false,stopping=false,connected=false,status=message,selected=session) }
+                models.resources.finish()
+                RuntimeLogBuffer.log("agent","$outcome · checkpoint=$ready")
+                if (ready) models.relinquish()
+                state.update { it.copy(busy=false,stopping=false,connected=false,status=message,
+                    selected=session,recovery=!ready) }
             }
         }
         return true
+    }
+
+    private fun drained(process: Process?): Boolean {
+        if (process == null) return true
+        // Only the subreaper's exit 73 confirms that no writers survived.
+        return runCatching {
+            runCatching { process.outputStream.close() }
+            if (!process.waitFor(5,TimeUnit.SECONDS)) process.destroyForcibly()
+            process.waitFor(3,TimeUnit.SECONDS) && process.exitValue() == 73
+        }.getOrDefault(false)
     }
 
     private fun guard() {
@@ -167,7 +188,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         try {
             val init = call("initialize",obj("protocolVersion" to 1,
                 "clientCapabilities" to obj("fs" to obj("readTextFile" to false,"writeTextFile" to true)),
-                "clientInfo" to obj("name" to "local-agent","version" to "0.5.0")))
+                "clientInfo" to obj("name" to "local-agent","version" to "0.6.0")))
             check(init.getInt("protocolVersion")==1) { "Incompatible ACP version" }
             val params = obj("cwd" to cwd,"mcpServers" to JSONArray())
             if (session.isEmpty()) {
@@ -222,6 +243,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                     guard()
                     val response = try {
                         files.writeAcp(taskId,payload)
+                        models.resources.task?.edited(android.os.SystemClock.elapsedRealtime())
                         obj("id" to requestId,"result" to JSONObject())
                     } catch (e: Exception) {
                         obj("id" to requestId,"error" to obj("code" to -32000,
@@ -239,6 +261,11 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
     }
 
     private fun event(update: JSONObject) {
+        if (!restoring && update.optString("sessionUpdate") in listOf("tool_call","tool_call_update")) {
+            models.resources.task?.tool(update,android.os.SystemClock.elapsedRealtime())
+            val status = update.optString("status")
+            if (status == "failed" || status == "completed") RuntimeLogBuffer.log("tool",status)
+        }
         when (update.optString("sessionUpdate")) {
             "agent_thought_chunk" -> state.update { it.copy(status="Обдумываю…") }
             "agent_message_chunk", "user_message_chunk" -> {
@@ -285,6 +312,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
     @Synchronized fun stop() {
         val old = state.value
         if (old.stopping || !old.busy) return
+        RuntimeLogBuffer.log("agent","Остановлено пользователем")
         state.value = old.copy(stopping=true,status="Stopping…",approval=null)
         old.approval?.answer?.complete(false)
         val p = child ?: return
@@ -308,7 +336,9 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
     }
 
     @Synchronized fun openShell(directory: String) {
-        if (!ready || state.value.busy) return
+        if (!ready || state.value.busy || !models.reserve()) return
+        models.resources.shell = true
+        RuntimeLogBuffer.log("terminal","Старт")
         state.update { it.copy(terminal=true, busy=true, status="Starting Bash…") }
         console.value = ""
         scope.launch {
@@ -338,13 +368,9 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             } finally {
                 state.update { it.copy(shellReady=false, stopping=true, status="Closing Bash…") }
                 val process = child
-                if (process != null) {
-                    runCatching { process.outputStream.close() }
-                    if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly()
-                    if (process.waitFor() != 73) {
-                        ready = false
-                        message = "Process status unknown. Reboot before writing."
-                    }
+                if (!drained(process)) {
+                    ready = false
+                    message = "Завершение Linux не подтверждено. Требуется восстановление."
                 }
                 child = null
                 if (ready && row != null) {
@@ -354,7 +380,12 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                     }
                 }
                 if (ready && acquired) files.release()
-                state.update { it.copy(terminal=false, busy=false, stopping=false, status=message) }
+                RuntimeLogBuffer.log("terminal","Завершение · checkpoint=$ready")
+                if (ready) {
+                    models.resources.shell = false
+                    models.relinquish()
+                }
+                state.update { it.copy(terminal=false, busy=false, stopping=false, status=message,recovery=!ready) }
             }
         }
     }

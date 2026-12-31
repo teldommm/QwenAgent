@@ -86,8 +86,13 @@ internal fun LocalApp(store: ModelStore, agent: AgentSupervisor, editor: EditorS
                         }
                         Page.Editor -> EditorScreen(editor, chat.busy) { go(Page.Workspace) }
                         Page.Terminal -> TerminalScreen(agent, chat, editor.dirty)
-                        Page.Models -> ModelsScreen(store, model, chat.busy || chat.connected) { go(Page.Agent) }
+                        Page.Models -> ModelsScreen(store, model, chat.busy || chat.connected || chat.recovery) { go(Page.Agent) }
                     }
+                }
+            }
+            if (chat.recovery) {
+                TextButton({ go(Page.Models) },Modifier.fillMaxWidth()) {
+                    Text("Восстановление · сохраните диагностику, перезагрузите устройство и проверьте историю файлов.")
                 }
             }
             if (chat.busy || (page == Page.Agent && chat.status.isNotBlank())) {
@@ -268,7 +273,7 @@ private fun ChatScreen(store: ModelStore, chat: Conversation, model: ModelState,
                         unfocusedContainerColor=Color.Transparent, disabledContainerColor=Color.Transparent,
                         focusedIndicatorColor=Color.Transparent, unfocusedIndicatorColor=Color.Transparent,
                         disabledIndicatorColor=Color.Transparent))
-                FilledIconButton(send, enabled=active && !chat.busy && draft.isNotBlank()) {
+                FilledIconButton(send, enabled=active && !chat.busy && !chat.recovery && draft.isNotBlank()) {
                     Icon(Icons.AutoMirrored.Rounded.Send, "Send")
                 }
             }

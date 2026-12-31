@@ -86,10 +86,23 @@ void server_context_impl::update_slots() {
         llama_moe_progressive_boot_step(ctx_tgt, /*max_chunks=*/0, /*max_ms=*/25);
     }
 
-    // check if all slots are idle
-    if (are_all_slots_idle()) {
+    // Read backing buffers on the decode owner only, never on a JNI polling
+    // thread. Capture the final post-trim size even for a very short request.
+    const bool idle = are_all_slots_idle();
+    if (idle) maybe_trim_kv_memory();
+    if (ctx_tgt && (memory_sample_requested.load() || (idle && pressure_cb))) {
+        memory_sample_requested.store(false);
+        const auto bytes = [](llama_context * ctx) -> int64_t {
+            auto mem = ctx ? llama_get_memory(ctx) : nullptr;
+            return mem ? static_cast<int64_t>(llama_memory_size_bytes(mem)) : 0;
+        };
+        sampled_kv = bytes(ctx_tgt);
+        sampled_draft_kv = bytes(ctx_dft.get());
+        const auto * draft = ctx_dft ? llama_get_model(ctx_dft.get()) : nullptr;
+        sampled_draft_tensors = draft && draft != llama_get_model(ctx_tgt) ? llama_model_size(draft) : 0;
+    }
+    if (idle) {
         SRV_INF("%s", "all slots are idle\n");
-        maybe_trim_kv_memory();
         try_unload_mmproj_after_encode(/*allow_generating_slots=*/false);
         return;
     }
