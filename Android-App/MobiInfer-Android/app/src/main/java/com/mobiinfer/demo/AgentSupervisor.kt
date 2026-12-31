@@ -10,10 +10,13 @@ import org.json.JSONObject
 
 internal data class Turn(val user: Boolean, val text: String)
 internal data class Approval(val title: String, val detail: String, val answer: CompletableDeferred<Boolean>)
+internal data class PlanStep(val title: String, val status: String)
+internal data class ToolEvent(val id: String, val title: String, val status: String)
 internal data class Conversation(
     val turns: List<Turn> = emptyList(), val busy: Boolean = false,
     val project: String = "", val selected: String = "", val connected: Boolean = false, val status: String = "",
-    val plan: String = "",
+    val plan: List<PlanStep> = emptyList(), val tools: List<ToolEvent> = emptyList(),
+    val terminal: Boolean = false, val shellReady: Boolean = false,
     val approval: Approval? = null, val stopping: Boolean = false
 )
 
@@ -49,6 +52,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         }
     }
 
+    fun history() = runtime.journal.history()
     fun sessions() = ops.sessions()
 
     @Synchronized fun select(id: String?, directory: String) {
@@ -69,12 +73,12 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         }
     }
 
-    @Synchronized fun send(text: String, web: Boolean, project: String) {
+    @Synchronized fun send(text: String, web: Boolean, project: String): Boolean {
         val old = state.value
-        if (!ready || old.busy || old.stopping || text.isBlank()) return
-        if (session.isNotBlank() && project != old.project) return
-        val model = models.acquire() ?: return
-        state.value = old.copy(busy=true, status="Preparing…",project=project)
+        if (!ready || old.busy || old.stopping || text.isBlank()) return false
+        if (session.isNotBlank() && project != old.project) return false
+        val model = models.acquire() ?: return false
+        state.value = old.copy(busy=true, tools=emptyList(), plan=emptyList(), status="Preparing…",project=project)
         scope.launch {
             var row: TaskJournal.Entry? = null
             var acquired = false
@@ -134,6 +138,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
                 state.update { it.copy(busy=false,stopping=false,connected=false,status=message,selected=session) }
             }
         }
+        return true
     }
 
     private fun guard() {
@@ -142,7 +147,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
 
     private suspend fun connect(model: LlamaEngine.Session, web: Boolean, cwd: String) {
         guard()
-        val p = runtime.start(model, web, cwd)
+        val p = runtime.start(model, web, cwd, models.temperature)
         child = p
         p.outputStream.write(model.bearer.toByteArray(Charsets.US_ASCII))
         p.outputStream.flush()
@@ -167,7 +172,7 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             } else {
                 restoring = true
                 check(init.getJSONObject("agentCapabilities").optBoolean("loadSession")) { "Restore unsupported" }
-                state.update { it.copy(turns=emptyList(),plan="") }
+                state.update { it.copy(turns=emptyList(),plan=emptyList()) }
                 call("session/load",params.put("sessionId",session))
                 restoring = false
             }
@@ -240,15 +245,12 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
             "plan" -> {
                 val entries = update.optJSONArray("entries") ?: return
                 val tasks = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }
-                val done = tasks.count { it.optString("status") == "completed" }
-                val active = tasks.firstOrNull { it.optString("status") == "in_progress" }
-                    ?: tasks.firstOrNull { it.optString("status") == "pending" }
-                val progress = if (tasks.isEmpty()) "" else "Plan $done/${tasks.size}" +
-                    (active?.let { " · " + it.optString("content").take(160) } ?: "")
-                state.update { it.copy(plan=progress) }
+                val steps = tasks.map { PlanStep(it.optString("content").take(500), it.optString("status")) }
+                state.update { it.copy(plan=steps) }
             }
-            "tool_call", "tool_call_update" -> state.update {
-                it.copy(status=update.optString("title").ifBlank { "Working on the project…" }.take(200))
+            "tool_call", "tool_call_update" -> state.update { chat ->
+                val tools = chat.tools.mergeTool(update)
+                chat.copy(tools=tools, status=tools.last().title)
             }
         }
     }
@@ -277,17 +279,98 @@ internal class AgentSupervisor(private val runtime: AgentRuntime, private val mo
         old.approval?.answer?.complete(false)
         val p = child ?: return
         scope.launch {
-            if (session.isNotEmpty()) runCatching {
+            if (!old.terminal && session.isNotEmpty()) runCatching {
                 if (child === p) write(obj("method" to "session/cancel","params" to obj("sessionId" to session)))
             }
         }
         scope.launch {
-            delay(1500)
+            if (!old.terminal) delay(1500)
             if (child === p) runCatching { p.outputStream.close() }
             delay(5000)
             if (child === p && p.isAlive) p.destroyForcibly()
         }
     }
 
+    private val console = MutableStateFlow("")
+    val output = console.asStateFlow()
+    private fun appendOutput(chunk: String) {
+        console.update { (it + chunk).takeLast(32768) }
+    }
+
+    @Synchronized fun openShell(directory: String) {
+        if (!ready || state.value.busy) return
+        state.update { it.copy(terminal=true, busy=true, status="Starting Bash…") }
+        console.value = ""
+        scope.launch {
+            var acquired = false
+            var row: TaskJournal.Entry? = null
+            var message = "Shell closed"
+            try {
+                files.acquire()
+                acquired = true
+                val cwd = files.project(directory)
+                row = ops.begin(directory, null, "terminal")
+                guard()
+                val process = runtime.start(null, false, cwd)
+                child = process
+                guard()
+                state.update { it.copy(shellReady=true, status="Bash · $cwd") }
+                process.inputStream.bufferedReader().use { reader ->
+                    val buffer = CharArray(4096)
+                    while (true) {
+                        val count = reader.read(buffer)
+                        if (count < 0) break
+                        appendOutput(String(buffer, 0, count))
+                    }
+                }
+            } catch (e: Exception) {
+                if (!state.value.stopping) message = e.message ?: "Shell interrupted"
+            } finally {
+                state.update { it.copy(shellReady=false, stopping=true, status="Closing Bash…") }
+                val process = child
+                if (process != null) {
+                    runCatching { process.outputStream.close() }
+                    if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly()
+                    if (process.waitFor() != 73) {
+                        ready = false
+                        message = "Process status unknown. Reboot before writing."
+                    }
+                }
+                child = null
+                if (ready && row != null) {
+                    runCatching { ops.finish(row, message) }.onFailure {
+                        ready = false
+                        message = "Cannot verify shell operation. Reboot before writing."
+                    }
+                }
+                if (ready && acquired) files.release()
+                state.update { it.copy(terminal=false, busy=false, stopping=false, status=message) }
+            }
+        }
+    }
+
+    private val shellWriter = Dispatchers.IO.limitedParallelism(1)
+    fun writeLine(input: String) {
+        val process = child ?: return
+        if (!state.value.shellReady || state.value.stopping) return
+        scope.launch(shellWriter) {
+            if (child === process && state.value.shellReady && !state.value.stopping) {
+                runCatching {
+                    process.outputStream.write((input + "\n").toByteArray())
+                    process.outputStream.flush()
+                }.onFailure { appendOutput("\nInput closed\n") }
+            }
+        }
+    }
+
     fun newChat() = select(null,"")
+}
+
+// ACP updates may omit the title or arrive for an earlier call.
+internal fun List<ToolEvent>.mergeTool(update: JSONObject): List<ToolEvent> {
+    val id = update.optString("toolCallId").take(160)
+    val existing = lastOrNull { id.isNotEmpty() && it.id == id }
+    val title = update.optString("title").take(200).ifBlank { existing?.title ?: "Project tool" }
+    val status = update.optString("status").ifBlank { existing?.status ?: "pending" }
+    return (filterNot { it === existing } + ToolEvent(id, title, status)).takeLast(80)
 }

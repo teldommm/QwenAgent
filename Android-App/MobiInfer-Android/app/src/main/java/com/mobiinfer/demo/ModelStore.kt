@@ -17,6 +17,28 @@ internal class LocalAgent : Application() {
 }
 
 internal class ModelStore(private val app: Application) {
+    private val settings = app.getSharedPreferences("generation", 0)
+    var temperature: Float = settings.getFloat("temperature", .6f)
+        private set
+    fun adjustTemperature(value: Float) {
+        temperature = value.coerceIn(0f, 1.5f)
+        settings.edit().putFloat("temperature", temperature).apply()
+    }
+
+    // Serialize JNI reads with load/unload. No bearer, prompts or request bodies leave the engine.
+    suspend fun telemetry(): InferenceStats? = kotlinx.coroutines.suspendCancellableCoroutine { result ->
+        worker.execute {
+            if (result.isActive) result.resumeWith(Result.success(
+                if (session == null) null else runCatching {
+                    val json = org.json.JSONObject(engine.getLocalApiTelemetryJsonNative())
+                    InferenceStats(json.getInt("total_requests"), json.getInt("last_gen_tokens"),
+                        json.getDouble("last_decode_tps"), json.getInt("mem_available_mb"),
+                        json.getInt("active_app") + json.getInt("active_external"))
+                }.getOrNull()
+            ))
+        }
+    }
+
     private val worker = Executors.newSingleThreadExecutor()
     private val engine = LlamaEngine()
     private val root = File(app.filesDir, "qwen4")
@@ -83,3 +105,5 @@ internal class ModelStore(private val app: Application) {
         BundleImport.remove(trash)
     }
 }
+
+internal data class InferenceStats(val requests: Int, val tokens: Int, val speed: Double, val freeMb: Int, val running: Int)

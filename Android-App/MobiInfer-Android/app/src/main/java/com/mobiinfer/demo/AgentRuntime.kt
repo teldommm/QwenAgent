@@ -73,7 +73,7 @@ internal class AgentRuntime(private val app: Application) {
             .joinToString("") { "nameserver $it\n" }
     }
 
-    suspend fun start(model: LlamaEngine.Session, web: Boolean, cwd: String): Process = withContext(launcher) {
+    suspend fun start(model: LlamaEngine.Session?, web: Boolean, cwd: String, temperature: Float = .6f): Process = withContext(launcher) {
         val root = install()
         val dns = base.resolve("resolv.conf")
         Files.write(dns, resolver(web).toByteArray(), java.nio.file.LinkOption.NOFOLLOW_LINKS,
@@ -87,8 +87,10 @@ internal class AgentRuntime(private val app: Application) {
             "-b", dns.toString()+":/etc/resolv.conf",
             "-b", base.resolve("home").toString()+":/home/agent",
             "-b", "/dev/null", "-b", "/dev/zero", "-b", "/dev/urandom",
-            "-w", cwd, "/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
-            "--acp", "--include-directories=/workspace", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"
+            "-w", cwd,
+            *(if (model == null) arrayOf("/bin/bash", "--noprofile", "--norc", "-i")
+              else arrayOf("/usr/bin/node", "--max-old-space-size=768", "/opt/bridge.mjs",
+                  "--acp", "--include-directories=/workspace", "--auth-type", "openai", "--model", "Qwen4-35B-A3B"))
         ).directory(base.toFile())
         cmd.environment().apply {
             clear()
@@ -108,6 +110,12 @@ internal class AgentRuntime(private val app: Application) {
             put("LANG","C.UTF-8")
             put("TERM","dumb")
             put("SHELL","/bin/bash")
+            if (model == null) {
+                put("PS1", "\\w $ ")
+                put("HISTFILE", "/dev/null")
+                return@apply
+            }
+            put("LOCAL_AGENT_TEMPERATURE", temperature.toString())
             put("OPENAI_BASE_URL",model.baseUrl)
             put("OPENAI_MODEL","Qwen4-35B-A3B")
             put("OPENAI_API_KEY","local-session")
@@ -117,6 +125,6 @@ internal class AgentRuntime(private val app: Application) {
             put("NO_COLOR","1")
             put("DO_NOT_TRACK","1")
         }
-        cmd.start()
+        cmd.redirectErrorStream(model == null).start()
     }
 }

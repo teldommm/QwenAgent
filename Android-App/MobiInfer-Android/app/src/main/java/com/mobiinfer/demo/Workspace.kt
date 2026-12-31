@@ -87,7 +87,7 @@ internal class Workspace(private val base: Path) {
         check(!locked)
         val p = path(name)
         val bytes = text.toByteArray()
-        require(bytes.size <= 262144)
+        require(bytes.size <= 262144) { "File exceeds 256 KiB" }
         replace(p) { tmp ->
             Files.write(tmp,bytes)
             if (expected != null && Files.isExecutable(p)) check(tmp.toFile().setExecutable(true,true))
@@ -179,6 +179,21 @@ internal class Workspace(private val base: Path) {
     }
 
     fun paths(id: String) = edits(id).map { it.getString("path") }.sorted()
+
+    // Checkpoints only survive for the most recent delegated edits.
+    @Synchronized fun originalText(id: String, name: String): String {
+        val key = digest(name.toByteArray())
+        val dir = folder(id)
+        val meta = record(dir.resolve("$key.json"))
+        require(meta.getString("path") == name)
+        val before = meta.getString("before")
+        if (before.isEmpty()) return ""
+        val source = dir.resolve(key)
+        require(Files.isRegularFile(source, NOFOLLOW_LINKS) && Files.size(source) <= 262144 &&
+            version(source) == before) { "Original unavailable or too large" }
+        return Files.newInputStream(source, NOFOLLOW_LINKS).use { it.readBytes() }
+            .decodeToString(throwOnInvalidSequence=true)
+    }
 
     @Synchronized fun rollback(id: String): List<String> {
         check(locked)

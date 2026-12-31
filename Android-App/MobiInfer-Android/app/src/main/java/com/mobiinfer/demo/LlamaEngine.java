@@ -18,6 +18,7 @@ final class LlamaEngine {
     private native String lastErrorNative();
     private native int startLocalApiWithHostNative(String host, int port, String key);
     private native void stopLocalApiNative();
+    native String getLocalApiTelemetryJsonNative();
     private native void unload();
     private void onPrefillProgressFromNative(int done, int total, int stage, long time) {}
     private boolean initialized, loaded;

@@ -1,0 +1,8 @@
+<resources>
+    <color name="launcher_background">#934732</color>
+    <color name="launch_surface">#FFF9F7</color>
+    <style name="LocalAgentTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/launch_surface</item>
+        <item name="android:colorAccent">@color/launcher_background</item>
+    </style>
+</resources>

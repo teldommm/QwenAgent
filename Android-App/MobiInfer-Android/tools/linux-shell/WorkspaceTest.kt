@@ -41,6 +41,8 @@ fun main() {
         write("/workspace/projects/file","second")
         write("/workspace/new","content")
         write("/workspace/conflict","original")
+        check(w.originalText(id,"projects/file")=="uncommitted")
+        check(w.originalText(id,"new").isEmpty())
         check(w.paths(id)==listOf("conflict","new","projects/file"))
         val dir = base.resolve("checkpoints").resolve(id)
         check(dir.toFile().listFiles()!!.count { !it.name.endsWith(".json") } == 1)

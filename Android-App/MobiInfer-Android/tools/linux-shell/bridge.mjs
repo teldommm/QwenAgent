@@ -26,7 +26,15 @@ const infer = async (input, init) => {
   if (url.origin !== endpoint.origin || url.pathname !== '/v1/chat/completions' ||
       request.method !== 'POST') throw new Error('Only local chat completions are enabled');
   request.headers.set('Authorization', 'Bearer ' + secret);
-  return send(request, {redirect:'error'});
+  const temperature = Number(process.env.LOCAL_AGENT_TEMPERATURE);
+  if (!Number.isFinite(temperature) || temperature < 0 || temperature > 1.5)
+    return send(request, {redirect:'error'});
+  const body = await request.json();
+  body.temperature = temperature;
+  const headers = new Headers(request.headers);
+  headers.delete('content-length');
+  return send(url, {method:'POST', headers, signal:request.signal,
+    body:JSON.stringify(body), redirect:'error'});
 };
 Object.defineProperty(globalThis, '__localAgentAndroid', {
   value: Object.freeze({baseUrl:endpoint.href, model:'Qwen4-35B-A3B',

@@ -25,6 +25,8 @@ public abstract class TaskJournal extends RoomDatabase {
         java.util.List<String> since(String id);
         @Query("SELECT * FROM Entry WHERE sessionId = :id ORDER BY rowid DESC LIMIT 1")
         Entry latest(String id);
+        @Query("SELECT * FROM Entry WHERE paths IS NOT NULL AND paths != '' ORDER BY rowid DESC LIMIT 20")
+        java.util.List<Entry> history();
         @Query("SELECT sessionId FROM Entry WHERE sessionId IS NOT NULL GROUP BY sessionId ORDER BY MAX(started) DESC")
         java.util.List<String> sessions();
     }
