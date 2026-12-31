@@ -1,0 +1,123 @@
+name: Android APK (Hexagon, unsigned)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'plan-workspace-*.txt'
+  workflow_dispatch:
+    inputs:
+      linux_profile:
+        description: Bundled Alpine environment
+        type: choice
+        options: [full, compiler, minimal]
+        default: full
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}-${{ inputs.linux_profile || 'full' }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Release · arm64-v8a · unsigned
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      PROFILE: ${{ inputs.linux_profile || 'full' }}
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    defaults:
+      run:
+        shell: bash
+        working-directory: Android-App/MobiInfer-Android
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android toolchain
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdkmanager" 'platforms;android-36.1' 'build-tools;36.0.0' \
+            'ndk;27.0.12077973' 'cmake;4.1.2'
+          echo "$ANDROID_HOME/cmake/4.1.2/bin" >> "$GITHUB_PATH"
+          df -h .
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build Alpine and Qwen Code for ARM64
+        run: |
+          # Serialize the ARM64 image and native builds to limit peak memory.
+          ./gradlew --no-daemon --max-workers=2 --stacktrace \
+            :app:prepareReleaseLinuxShell -PlinuxProfile="$PROFILE" -PenableVulkan=false
+          docker buildx prune --all --force
+          df -h .
+
+      - name: Install Hexagon SDK and compiler
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=6.7.0.0
+          archive="hexagon-sdk-v$version-amd64-lnx.tar.xz"
+          curl -fLSs --retry 4 --retry-all-errors -o "$archive" \
+            "https://github.com/snapdragon-toolchain/hexagon-sdk/releases/download/v$version/$archive"
+          echo "00725fc449916d7b9af2c2a3c6b54d61f3c872d5dbc1d3ca3fd2f839b1d5dc70  $archive" | sha256sum -c -
+          tar -xJf "$archive"
+          rm "$archive"
+          sdk="$RUNNER_TEMP/$version"
+          test -f "$sdk/build/cmake/hexagon_fun.cmake"
+          compilers=("$sdk"/tools/HEXAGON_Tools/*/Tools/bin/hexagon-clang)
+          test "${#compilers[@]}" -eq 1
+          "${compilers[0]}" --version
+          echo "HEXAGON_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "HEXAGON_TOOLS_ROOT=${compilers[0]%/Tools/bin/hexagon-clang}" >> "$GITHUB_ENV"
+
+      - name: Assemble unsigned release
+        run: |
+          ./gradlew --no-daemon --max-workers=2 --stacktrace \
+            :app:assembleRelease -PlinuxProfile="$PROFILE" -PenableVulkan=false \
+            -PnativeBuildJobs=2
+
+      - name: Check APK contents and generate checksum
+        run: |
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+          for entry in assets/linux-shell/image.{bin,tsv,properties} \
+            lib/arm64-v8a/libggml-hexagon.so \
+            lib/arm64-v8a/libggml-htp-v{73,75,79,81,85}.so \
+            lib/arm64-v8a/lib{mobiinfer,mobitalloc,mobishell,mobilinux-start,mobilinux-loader}.so; do
+            grep -Fxq "$entry" "$RUNNER_TEMP/apk-entries.txt" || {
+              echo "::error::Missing APK entry $entry"
+              exit 1
+            }
+          done
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          name="LocalAgent-Hexagon-arm64-$PROFILE-${GITHUB_SHA:0:8}-unsigned.apk"
+          cp "$apk" "$GITHUB_WORKSPACE/dist/$name"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum "$name" | tee "$name.sha256"
+          echo "Unsigned ARM64 APK. Sign before installation. Includes Hexagon and HTP v73, v75, v79, v81 and v85." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: LocalAgent-Hexagon-arm64-${{ env.PROFILE }}-unsigned
+          path: |
+            dist/*.apk
+            dist/*.apk.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
